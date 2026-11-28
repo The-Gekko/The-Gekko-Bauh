@@ -25,6 +25,8 @@ allow = [
     "Zlib",
 ]
 confidence-threshold = 0.9
+# Las licencias GPL se usan en cuanto entre el crate alpm (fase 1); no avisar mientras tanto.
+unused-allowed-license = "allow"
 
 [bans]
 multiple-versions = "warn"

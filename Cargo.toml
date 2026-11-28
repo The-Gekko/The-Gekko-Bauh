@@ -9,7 +9,7 @@ license = "GPL-3.0-or-later"
 rust-version = "1.93"
 
 [workspace.dependencies]
-gekko-core = { path = "crates/gekko-core" }
+gekko-core = { path = "crates/gekko-core", version = "0.1.0" }
 async-trait = "0.1"
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
