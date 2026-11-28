@@ -1,0 +1,496 @@
+//! Estado de la interfaz de usuario, filtros y manejo de eventos del contrato `gekko-core`.
+
+use crate::theme::ThemeMode;
+use gekko_core::{
+    ConfirmRequest, ConfirmResponse, Event, GemId, HistoryEntry, MessageLevel, Package, PackageId,
+    PackageInfo, PackageKind, PackageUpdate, Query, SearchResult, TaskId,
+};
+
+/// Filtro de estado en la vista principal de paquetes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StatusFilter {
+    #[default]
+    All,
+    Installed,
+    Available,
+    Updates,
+}
+
+impl StatusFilter {
+    pub fn label(self) -> &'static str {
+        match self {
+            StatusFilter::All => "Todos",
+            StatusFilter::Installed => "Instalados",
+            StatusFilter::Available => "Disponibles",
+            StatusFilter::Updates => "Actualizaciones",
+        }
+    }
+}
+
+/// Aviso no bloqueante originado por `Event::Message`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub id: u64,
+    pub level: MessageLevel,
+    pub title: String,
+    pub body: String,
+}
+
+/// Estado completo de la pantalla principal de `gekko-bauh`.
+#[derive(Debug, Clone)]
+pub struct UiState {
+    pub packages: Vec<Package>,
+    pub updates: Vec<PackageUpdate>,
+    pub search_text: String,
+    pub selected_gem: Option<GemId>,
+    pub status_filter: StatusFilter,
+    pub selected_pkg: Option<PackageId>,
+    pub selected_info: Option<PackageInfo>,
+    pub selected_history: Vec<HistoryEntry>,
+    pub active_task: Option<(TaskId, String)>,
+    pub status_text: String,
+    pub substatus_text: String,
+    pub progress: Option<u8>,
+    pub logs: Vec<String>,
+    pub notices: Vec<Notice>,
+    next_notice_id: u64,
+    pub theme_mode: ThemeMode,
+    pub theme_source: String,
+}
+
+impl UiState {
+    pub fn new(theme_mode: ThemeMode, theme_source: String) -> Self {
+        Self {
+            packages: Vec::new(),
+            updates: Vec::new(),
+            search_text: String::new(),
+            selected_gem: None,
+            status_filter: StatusFilter::All,
+            selected_pkg: None,
+            selected_info: None,
+            selected_history: Vec::new(),
+            active_task: None,
+            status_text: "Listo".into(),
+            substatus_text: String::new(),
+            progress: None,
+            logs: Vec::new(),
+            notices: Vec::new(),
+            next_notice_id: 1,
+            theme_mode,
+            theme_source,
+        }
+    }
+
+    /// Construye la `Query` para `Backend::search` respetando texto y filtro de gem.
+    pub fn build_query(&self) -> Query {
+        let mut query = Query::new(self.search_text.trim());
+        if let Some(gem) = self.selected_gem {
+            query.gems.push(gem);
+        }
+        query
+    }
+
+    pub fn set_search_result(&mut self, result: SearchResult) {
+        self.packages.clear();
+        self.packages.extend(result.installed);
+        self.packages.extend(result.available);
+
+        if let Some(selected) = &self.selected_pkg
+            && !self.packages.iter().any(|p| &p.id == selected)
+        {
+            self.selected_pkg = None;
+            self.selected_info = None;
+            self.selected_history.clear();
+        }
+    }
+
+    pub fn set_updates(&mut self, updates: Vec<PackageUpdate>) {
+        self.updates = updates;
+    }
+
+    /// Paquetes visibles tras aplicar el filtro de estado y de gem.
+    pub fn filtered_packages(&self) -> Vec<&Package> {
+        self.packages
+            .iter()
+            .filter(|pkg| {
+                if let Some(gem) = self.selected_gem
+                    && pkg.id.gem != gem
+                {
+                    return false;
+                }
+                match self.status_filter {
+                    StatusFilter::All => true,
+                    StatusFilter::Installed => pkg.is_installed(),
+                    StatusFilter::Available => !pkg.is_installed(),
+                    StatusFilter::Updates => pkg.has_update(),
+                }
+            })
+            .collect()
+    }
+
+    pub fn selected_package(&self) -> Option<&Package> {
+        let id = self.selected_pkg.as_ref()?;
+        self.packages.iter().find(|p| &p.id == id)
+    }
+
+    pub fn update_package_ids(&self) -> Vec<PackageId> {
+        self.updates.iter().map(|u| u.id.clone()).collect()
+    }
+
+    pub fn dismiss_notice(&mut self, id: u64) {
+        self.notices.retain(|n| n.id != id);
+    }
+
+    pub fn clear_logs(&mut self) {
+        self.logs.clear();
+    }
+
+    /// Aplica un evento emitido por `Backend::subscribe()` sobre el estado de la interfaz.
+    pub fn apply_event(&mut self, event: &Event) {
+        match event {
+            Event::TaskStarted { task, title } => {
+                self.active_task = Some((*task, title.clone()));
+                self.status_text = title.clone();
+                self.substatus_text.clear();
+                self.progress = None;
+                self.logs.push(format!("▶ {title}"));
+            }
+            Event::Status { text, .. } => {
+                self.status_text = text.clone();
+            }
+            Event::Substatus { text, .. } => {
+                self.substatus_text = text.clone();
+            }
+            Event::Progress { percent, .. } => {
+                self.progress = *percent;
+            }
+            Event::Log { line, .. } => {
+                self.logs.push(line.clone());
+            }
+            Event::Message {
+                level, title, body, ..
+            } => {
+                let prefix = match level {
+                    MessageLevel::Info => "INFO",
+                    MessageLevel::Warning => "AVISO",
+                    MessageLevel::Error => "ERROR",
+                };
+                self.logs.push(format!("[{prefix}] {title}: {body}"));
+                let id = self.next_notice_id;
+                self.next_notice_id += 1;
+                self.notices.push(Notice {
+                    id,
+                    level: *level,
+                    title: title.clone(),
+                    body: body.clone(),
+                });
+                // Limitar pila visual a los últimos 5 avisos.
+                if self.notices.len() > 5 {
+                    let overflow = self.notices.len() - 5;
+                    self.notices.drain(0..overflow);
+                }
+            }
+            Event::Confirm(req) => {
+                self.status_text = format!("Esperando confirmación: {}", req.title);
+                self.logs
+                    .push(format!("? Confirmación solicitada: {}", req.title));
+            }
+            Event::TaskFinished { task, success } => {
+                if self.active_task.as_ref().is_some_and(|(id, _)| id == task) {
+                    self.active_task = None;
+                }
+                self.progress = None;
+                self.substatus_text.clear();
+                if *success {
+                    self.status_text = "Operación completada".into();
+                    self.logs.push("✓ Tarea finalizada con éxito".into());
+                } else {
+                    self.status_text = "La operación terminó con errores o fue cancelada".into();
+                    self.logs
+                        .push("✗ Tarea finalizada sin éxito (error o cancelación)".into());
+                }
+            }
+        }
+    }
+}
+
+/// Construye la `ConfirmResponse` garantizando que las opciones bloqueadas (`locked`)
+/// mantengan su selección original y que en selección única (`!multiple`) solo salga una opción.
+pub fn build_confirm_response(
+    req: &ConfirmRequest,
+    accepted: bool,
+    checked_ids: &[String],
+) -> ConfirmResponse {
+    if !accepted {
+        return ConfirmResponse {
+            id: req.id,
+            accepted: false,
+            selected: Vec::new(),
+        };
+    }
+
+    let mut selected = Vec::new();
+    for opt in &req.options {
+        let is_selected = if opt.locked {
+            opt.selected
+        } else {
+            checked_ids.iter().any(|id| id == &opt.id)
+        };
+        if is_selected {
+            selected.push(opt.id.clone());
+            if !req.multiple {
+                break;
+            }
+        }
+    }
+
+    ConfirmResponse {
+        id: req.id,
+        accepted: true,
+        selected,
+    }
+}
+
+/// Formatea un tamaño en bytes de forma legible (KiB / MiB / GiB).
+pub fn format_size(bytes: Option<u64>) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+
+    let Some(size) = bytes else {
+        return "Desconocido".into();
+    };
+    let val = size as f64;
+    if val >= GIB {
+        format!("{:.2} GiB", val / GIB)
+    } else if val >= MIB {
+        format!("{:.1} MiB", val / MIB)
+    } else if val >= KIB {
+        format!("{:.0} KiB", val / KIB)
+    } else {
+        format!("{size} B")
+    }
+}
+
+/// Traduce claves de `InfoField` del contrato a etiquetas amigables en español.
+pub fn translate_info_key(key: &str) -> &str {
+    match key {
+        "info.origin" => "Origen",
+        "info.version" => "Versión instalada",
+        "info.latest" => "Última versión",
+        other => other,
+    }
+}
+
+/// Etiqueta corta legible para `PackageKind`.
+pub fn kind_label(kind: PackageKind) -> &'static str {
+    match kind {
+        PackageKind::App => "App",
+        PackageKind::Library => "Biblioteca",
+        PackageKind::Runtime => "Runtime",
+        PackageKind::Other => "Paquete",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gekko_core::{Backend, Error};
+    use std::time::Duration;
+
+    fn mock_backend() -> Backend {
+        Backend::mock_with_delay(Duration::ZERO)
+    }
+
+    #[tokio::test]
+    async fn mock_case_install_yay_bin_confirm_dependencies_with_locked_option() {
+        let backend = mock_backend();
+        let mut rx = backend.subscribe();
+        let responder_backend = backend.clone();
+
+        let observer = tokio::spawn(async move {
+            let mut state = UiState::new(ThemeMode::Matugen, "test".into());
+            let mut saw_confirm = None;
+            while let Ok(event) = rx.recv().await {
+                state.apply_event(&event);
+                if let Event::Confirm(req) = &event {
+                    saw_confirm = Some(req.clone());
+                    // Usuario decide desmarcar `go` (opcional), pero `git` está bloqueado y debe incluirse
+                    let response = build_confirm_response(req, true, &[]);
+                    assert!(responder_backend.respond(response));
+                }
+                if matches!(event, Event::TaskFinished { .. }) {
+                    break;
+                }
+            }
+            (state, saw_confirm)
+        });
+
+        let id = PackageId::new(GemId::Arch, "aur", "yay-bin");
+        backend.install(id.clone()).await.unwrap();
+
+        let (state, confirm) = observer.await.unwrap();
+        let req = confirm.expect("yay-bin debe emitir Event::Confirm");
+        assert!(req.multiple);
+        assert!(req.options.iter().any(|o| o.id == "git" && o.locked && o.selected));
+        assert!(req.options.iter().any(|o| o.id == "go" && !o.locked));
+
+        // git (bloqueado) fue aceptado y registrado en el log; go (opcional desmarcado) no.
+        assert!(state.logs.iter().any(|l| l.contains("dependencia aceptada: git")));
+        assert!(!state.logs.iter().any(|l| l.contains("dependencia aceptada: go")));
+        assert!(state.notices.iter().any(|n| n.level == MessageLevel::Info && n.title == "Listo"));
+
+        let installed = backend.installed().await.unwrap();
+        assert!(installed.iter().any(|p| p.id == id && p.is_installed()));
+    }
+
+    #[tokio::test]
+    async fn mock_case_install_paquete_roto_fails_midway_and_records_error_notice() {
+        let backend = mock_backend();
+        let mut rx = backend.subscribe();
+
+        let observer = tokio::spawn(async move {
+            let mut state = UiState::new(ThemeMode::Matugen, "test".into());
+            let mut max_progress = 0u8;
+            while let Ok(event) = rx.recv().await {
+                if let Event::Progress {
+                    percent: Some(p), ..
+                } = event
+                {
+                    max_progress = max_progress.max(p);
+                }
+                state.apply_event(&event);
+                if matches!(event, Event::TaskFinished { .. }) {
+                    break;
+                }
+            }
+            (state, max_progress)
+        });
+
+        let id = PackageId::new(GemId::Arch, "aur", "paquete-roto");
+        let err = backend.install(id.clone()).await.unwrap_err();
+        assert!(matches!(err, Error::Command { .. }));
+
+        let (state, max_progress) = observer.await.unwrap();
+        assert_eq!(max_progress, 60);
+        assert!(
+            state
+                .notices
+                .iter()
+                .any(|n| n.level == MessageLevel::Error && n.body.contains("/usr/bin/roto"))
+        );
+        assert!(state.logs.iter().any(|l| l.contains("(6/10)")));
+
+        let installed = backend.installed().await.unwrap();
+        assert!(!installed.iter().any(|p| p.id == id));
+    }
+
+    #[tokio::test]
+    async fn mock_case_uninstall_simple_confirmation_removes_package() {
+        let backend = mock_backend();
+        let mut rx = backend.subscribe();
+        let responder_backend = backend.clone();
+
+        let observer = tokio::spawn(async move {
+            let mut state = UiState::new(ThemeMode::Matugen, "test".into());
+            let mut confirm_options_count = None;
+            while let Ok(event) = rx.recv().await {
+                state.apply_event(&event);
+                if let Event::Confirm(req) = &event {
+                    confirm_options_count = Some(req.options.len());
+                    let response = build_confirm_response(req, true, &[]);
+                    assert!(responder_backend.respond(response));
+                }
+                if matches!(event, Event::TaskFinished { .. }) {
+                    break;
+                }
+            }
+            (state, confirm_options_count)
+        });
+
+        let id = PackageId::new(GemId::Arch, "extra", "neovim");
+        backend.uninstall(id.clone()).await.unwrap();
+
+        let (state, count) = observer.await.unwrap();
+        assert_eq!(count, Some(0));
+        assert!(state.logs.iter().any(|l| l.contains("Desinstalando neovim")));
+
+        let installed = backend.installed().await.unwrap();
+        assert!(!installed.iter().any(|p| p.id == id));
+    }
+
+    #[tokio::test]
+    async fn mock_case_upgrade_lists_packages_and_locked_removal_option() {
+        let backend = mock_backend();
+        let updates = backend.updates().await.unwrap();
+        assert!(!updates.is_empty());
+
+        let mut rx = backend.subscribe();
+        let responder_backend = backend.clone();
+
+        let observer = tokio::spawn(async move {
+            let mut state = UiState::new(ThemeMode::Matugen, "test".into());
+            let mut saw_removal_opt = false;
+            let mut saw_upgrade_opt = false;
+            while let Ok(event) = rx.recv().await {
+                state.apply_event(&event);
+                if let Event::Confirm(req) = &event {
+                    if req.options.iter().any(|o| {
+                        o.id == "python-legacy"
+                            && o.locked
+                            && o.detail.as_deref() == Some("eliminar")
+                    }) {
+                        saw_removal_opt = true;
+                    }
+                    if req.options.iter().any(|o| o.id == "firefox") {
+                        saw_upgrade_opt = true;
+                    }
+                    let all_selected: Vec<String> = req
+                        .options
+                        .iter()
+                        .filter(|o| o.selected)
+                        .map(|o| o.id.clone())
+                        .collect();
+                    let response = build_confirm_response(req, true, &all_selected);
+                    assert!(responder_backend.respond(response));
+                }
+                if matches!(event, Event::TaskFinished { .. }) {
+                    break;
+                }
+            }
+            (state, saw_upgrade_opt, saw_removal_opt)
+        });
+
+        let ids: Vec<PackageId> = updates.into_iter().map(|u| u.id).collect();
+        backend.upgrade(ids).await.unwrap();
+
+        let (state, saw_upgrade_opt, saw_removal_opt) = observer.await.unwrap();
+        assert!(saw_upgrade_opt);
+        assert!(saw_removal_opt);
+        assert!(state.logs.iter().any(|l| l.contains("Actualizando firefox")));
+
+        let remaining = backend.updates().await.unwrap();
+        assert!(remaining.is_empty());
+    }
+
+    #[tokio::test]
+    async fn filters_packages_by_gem_and_status() {
+        let backend = mock_backend();
+        let result = backend.search(Query::new("")).await.unwrap();
+        let mut state = UiState::new(ThemeMode::Matugen, "test".into());
+        state.set_search_result(result);
+
+        state.selected_gem = Some(GemId::Flatpak);
+        state.status_filter = StatusFilter::All;
+        assert!(
+            state
+                .filtered_packages()
+                .iter()
+                .all(|p| p.id.gem == GemId::Flatpak)
+        );
+
+        state.selected_gem = None;
+        state.status_filter = StatusFilter::Updates;
+        assert!(state.filtered_packages().iter().all(|p| p.has_update()));
+    }
+}

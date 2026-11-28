@@ -1,0 +1,1272 @@
+//! Ventana principal de `gekko-bauh` (Fase 1, GTK4 + relm4, solo contra `Backend::mock()`).
+
+use crate::confirm::show_confirm_dialog;
+use crate::state::{StatusFilter, UiState, format_size, kind_label, translate_info_key};
+use crate::theme::{ThemeMode, apply_theme, attach_provider};
+use gekko_core::{
+    Backend, Event, GemId, HistoryEntry, MessageLevel, Package, PackageId, PackageInfo,
+    PackageUpdate, SearchResult,
+};
+use gtk4::prelude::*;
+use relm4::{Component, ComponentParts, ComponentSender};
+use tokio::sync::broadcast::error::RecvError;
+
+pub struct GekkoApp {
+    backend: Backend,
+    provider: gtk4::CssProvider,
+    state: UiState,
+    mutation_running: bool,
+    log_visible: bool,
+    // Contadores de revisión para evitar reconstrucciones innecesarias de widgets.
+    list_rev: u64,
+    inspector_rev: u64,
+    notices_rev: u64,
+    logs_rev: u64,
+    filters_rev: u64,
+}
+
+#[derive(Debug)]
+pub enum AppInput {
+    Refresh,
+    SearchChanged(String),
+    SetStatusFilter(StatusFilter),
+    SetGemFilter(Option<GemId>),
+    SelectPackage(PackageId),
+    Install(PackageId),
+    Uninstall(PackageId),
+    Upgrade(Vec<PackageId>),
+    UpgradeAll,
+    SetTheme(ThemeMode),
+    ReloadTheme,
+    DismissNotice(u64),
+    ToggleLog(bool),
+    ClearLog,
+    // Resultados asíncronos desde `Backend`.
+    SearchLoaded(SearchResult),
+    UpdatesLoaded(Vec<PackageUpdate>),
+    DetailsLoaded {
+        id: PackageId,
+        info: Option<PackageInfo>,
+        history: Vec<HistoryEntry>,
+    },
+    MutationDone,
+    BackendEvent(Event),
+}
+
+pub struct AppWidgets {
+    subtitle: gtk4::Label,
+    upgrade_all_btn: gtk4::Button,
+    refresh_btn: gtk4::Button,
+    status_all_btn: gtk4::ToggleButton,
+    status_installed_btn: gtk4::ToggleButton,
+    status_available_btn: gtk4::ToggleButton,
+    status_updates_btn: gtk4::ToggleButton,
+    gem_buttons: Vec<(Option<GemId>, gtk4::ToggleButton)>,
+    notices_box: gtk4::Box,
+    list_box: gtk4::ListBox,
+    empty_list_label: gtk4::Label,
+    inspector_header: gtk4::Box,
+    inspector_info_box: gtk4::Box,
+    inspector_history_box: gtk4::Box,
+    spinner: gtk4::Spinner,
+    status_label: gtk4::Label,
+    substatus_label: gtk4::Label,
+    progress_bar: gtk4::ProgressBar,
+    log_toggle: gtk4::ToggleButton,
+    log_revealer: gtk4::Revealer,
+    log_view: gtk4::TextView,
+    log_buffer: gtk4::TextBuffer,
+    // Últimas revisiones pintadas.
+    rendered_list_rev: u64,
+    rendered_inspector_rev: u64,
+    rendered_notices_rev: u64,
+    rendered_logs_rev: u64,
+    rendered_filters_rev: u64,
+}
+
+impl GekkoApp {
+    fn spawn_refresh(&self, sender: &ComponentSender<Self>) {
+        let query = self.state.build_query();
+        let backend = self.backend.clone();
+        let tx = sender.input_sender().clone();
+        tokio::spawn(async move {
+            if let Ok(result) = backend.search(query).await {
+                let _ = tx.send(AppInput::SearchLoaded(result));
+            }
+            if let Ok(updates) = backend.updates().await {
+                let _ = tx.send(AppInput::UpdatesLoaded(updates));
+            }
+        });
+    }
+
+    fn spawn_load_details(&self, id: PackageId, sender: &ComponentSender<Self>) {
+        let backend = self.backend.clone();
+        let tx = sender.input_sender().clone();
+        tokio::spawn(async move {
+            let info = backend.info(&id).await.ok();
+            let history = backend.history(&id).await.unwrap_or_default();
+            let _ = tx.send(AppInput::DetailsLoaded { id, info, history });
+        });
+    }
+}
+
+impl Component for GekkoApp {
+    type CommandOutput = ();
+    type Init = Backend;
+    type Input = AppInput;
+    type Output = ();
+    type Root = gtk4::Window;
+    type Widgets = AppWidgets;
+
+    fn init_root() -> Self::Root {
+        let window = gtk4::Window::builder()
+            .title("Gekko Bauh")
+            .default_width(1180)
+            .default_height(760)
+            .build();
+        window.add_css_class("gekko-window");
+        window
+    }
+
+    fn init(
+        backend: Self::Init,
+        root: Self::Root,
+        sender: ComponentSender<Self>,
+    ) -> ComponentParts<Self> {
+        let theme_mode = ThemeMode::Matugen;
+        let (provider, palette) = attach_provider(theme_mode);
+        let gems = backend.gem_ids();
+
+        // Suscripción permanente al flujo de eventos del backend.
+        {
+            let mut rx = backend.subscribe();
+            let tx = sender.input_sender().clone();
+            tokio::spawn(async move {
+                loop {
+                    match rx.recv().await {
+                        Ok(event) => {
+                            if tx.send(AppInput::BackendEvent(event)).is_err() {
+                                break;
+                            }
+                        }
+                        Err(RecvError::Lagged(_)) => continue,
+                        Err(RecvError::Closed) => break,
+                    }
+                }
+            });
+        }
+
+        let main_vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+
+        // ── 1. Cabecera superior ─────────────────────────────────────────────
+        let header = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+        header.add_css_class("gekko-header");
+        header.set_valign(gtk4::Align::Center);
+
+        let brand_box = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+        brand_box.set_hexpand(true);
+
+        let title = gtk4::Label::new(Some("Gekko Bauh"));
+        title.add_css_class("gekko-title");
+        title.set_halign(gtk4::Align::Start);
+
+        let subtitle = gtk4::Label::new(Some(&format!(
+            "Tema: {} · Backend simulado (Fase 1)",
+            palette.source_label
+        )));
+        subtitle.add_css_class("gekko-subtitle");
+        subtitle.set_halign(gtk4::Align::Start);
+
+        brand_box.append(&title);
+        brand_box.append(&subtitle);
+        header.append(&brand_box);
+
+        let theme_labels: Vec<&str> = ThemeMode::ALL.iter().map(|m| m.label()).collect();
+        let theme_dropdown = gtk4::DropDown::from_strings(&theme_labels);
+        theme_dropdown.set_selected(theme_mode.to_index());
+        {
+            let tx = sender.input_sender().clone();
+            theme_dropdown.connect_selected_notify(move |dd| {
+                let _ = tx.send(AppInput::SetTheme(ThemeMode::from_index(dd.selected())));
+            });
+        }
+        header.append(&theme_dropdown);
+
+        let reload_theme_btn = gtk4::Button::with_label("Recargar tema");
+        reload_theme_btn.add_css_class("gekko-btn");
+        {
+            let tx = sender.input_sender().clone();
+            reload_theme_btn.connect_clicked(move |_| {
+                let _ = tx.send(AppInput::ReloadTheme);
+            });
+        }
+        header.append(&reload_theme_btn);
+
+        let refresh_btn = gtk4::Button::with_label("Refrescar");
+        refresh_btn.add_css_class("gekko-btn");
+        {
+            let tx = sender.input_sender().clone();
+            refresh_btn.connect_clicked(move |_| {
+                let _ = tx.send(AppInput::Refresh);
+            });
+        }
+        header.append(&refresh_btn);
+
+        let upgrade_all_btn = gtk4::Button::with_label("Actualizar todo (0)");
+        upgrade_all_btn.add_css_class("gekko-btn-primary");
+        upgrade_all_btn.set_sensitive(false);
+        {
+            let tx = sender.input_sender().clone();
+            upgrade_all_btn.connect_clicked(move |_| {
+                let _ = tx.send(AppInput::UpgradeAll);
+            });
+        }
+        header.append(&upgrade_all_btn);
+
+        main_vbox.append(&header);
+
+        // ── 2. Barra de búsqueda y filtros ───────────────────────────────────
+        let toolbar = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+        toolbar.add_css_class("gekko-toolbar");
+
+        let top_controls = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+
+        let search_entry = gtk4::SearchEntry::new();
+        search_entry.add_css_class("gekko-search");
+        search_entry.set_placeholder_text(Some("Buscar paquetes por nombre o descripción…"));
+        search_entry.set_hexpand(true);
+        {
+            let tx = sender.input_sender().clone();
+            search_entry.connect_search_changed(move |entry| {
+                let _ = tx.send(AppInput::SearchChanged(entry.text().to_string()));
+            });
+        }
+        {
+            let tx = sender.input_sender().clone();
+            search_entry.connect_activate(move |entry| {
+                let _ = tx.send(AppInput::SearchChanged(entry.text().to_string()));
+            });
+        }
+        top_controls.append(&search_entry);
+
+        let status_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        let status_all_btn = make_status_chip(StatusFilter::All, true, &sender);
+        let status_installed_btn = make_status_chip(StatusFilter::Installed, false, &sender);
+        let status_available_btn = make_status_chip(StatusFilter::Available, false, &sender);
+        let status_updates_btn = make_status_chip(StatusFilter::Updates, false, &sender);
+        status_box.append(&status_all_btn);
+        status_box.append(&status_installed_btn);
+        status_box.append(&status_available_btn);
+        status_box.append(&status_updates_btn);
+        top_controls.append(&status_box);
+
+        toolbar.append(&top_controls);
+
+        // Segunda fila: chips por gem + accesos rápidos a casos del mock.
+        let second_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+
+        let gem_caption = gtk4::Label::new(Some("Origen (gem):"));
+        gem_caption.add_css_class("gekko-subtitle");
+        second_row.append(&gem_caption);
+
+        let mut gem_buttons = Vec::new();
+        let all_gems_btn = make_gem_chip(None, "Todas", true, &sender);
+        second_row.append(&all_gems_btn);
+        gem_buttons.push((None, all_gems_btn));
+
+        for gem in &gems {
+            let label = gem_display_name(*gem);
+            let btn = make_gem_chip(Some(*gem), label, false, &sender);
+            second_row.append(&btn);
+            gem_buttons.push((Some(*gem), btn));
+        }
+
+        let spacer = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        spacer.set_hexpand(true);
+        second_row.append(&spacer);
+
+        let mock_label = gtk4::Label::new(Some("Pruebas mock:"));
+        mock_label.add_css_class("gekko-subtitle");
+        second_row.append(&mock_label);
+
+        second_row.append(&make_quick_btn(
+            "Instalar yay-bin",
+            AppInput::Install(PackageId::new(GemId::Arch, "aur", "yay-bin")),
+            &sender,
+        ));
+        second_row.append(&make_quick_btn(
+            "Instalar paquete-roto",
+            AppInput::Install(PackageId::new(GemId::Arch, "aur", "paquete-roto")),
+            &sender,
+        ));
+        second_row.append(&make_quick_btn(
+            "Desinstalar neovim",
+            AppInput::Uninstall(PackageId::new(GemId::Arch, "extra", "neovim")),
+            &sender,
+        ));
+
+        toolbar.append(&second_row);
+        main_vbox.append(&toolbar);
+
+        // ── 3. Avisos no bloqueantes (`Event::Message`) ──────────────────────
+        let notices_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+        notices_box.set_margin_top(6);
+        notices_box.set_margin_start(12);
+        notices_box.set_margin_end(12);
+        notices_box.set_visible(false);
+        main_vbox.append(&notices_box);
+
+        // ── 4. Panel central dividido: tabla a la izquierda, ficha a la derecha ─
+        let paned = gtk4::Paned::new(gtk4::Orientation::Horizontal);
+        paned.set_vexpand(true);
+        paned.set_hexpand(true);
+        paned.set_position(740);
+        paned.set_shrink_start_child(false);
+        paned.set_shrink_end_child(false);
+
+        // Izquierda: cabecera + tabla de paquetes
+        let left_pane = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        left_pane.set_hexpand(true);
+        left_pane.set_vexpand(true);
+
+        let table_header = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+        table_header.add_css_class("gekko-table-header");
+
+        let col_pkg = gtk4::Label::new(Some("PAQUETE"));
+        col_pkg.set_hexpand(true);
+        col_pkg.set_halign(gtk4::Align::Start);
+        let col_gem = gtk4::Label::new(Some("GEM / ORIGEN"));
+        col_gem.set_width_chars(16);
+        col_gem.set_halign(gtk4::Align::Start);
+        let col_kind = gtk4::Label::new(Some("TIPO"));
+        col_kind.set_width_chars(10);
+        col_kind.set_halign(gtk4::Align::Start);
+        let col_ver = gtk4::Label::new(Some("VERSIÓN"));
+        col_ver.set_width_chars(20);
+        col_ver.set_halign(gtk4::Align::Start);
+        let col_act = gtk4::Label::new(Some("ACCIÓN"));
+        col_act.set_width_chars(18);
+        col_act.set_halign(gtk4::Align::End);
+
+        table_header.append(&col_pkg);
+        table_header.append(&col_gem);
+        table_header.append(&col_kind);
+        table_header.append(&col_ver);
+        table_header.append(&col_act);
+        left_pane.append(&table_header);
+
+        let empty_list_label = gtk4::Label::new(Some("No se encontraron paquetes con este filtro."));
+        empty_list_label.add_css_class("gekko-pkg-summary");
+        empty_list_label.set_margin_top(24);
+        empty_list_label.set_visible(false);
+        left_pane.append(&empty_list_label);
+
+        let list_box = gtk4::ListBox::new();
+        list_box.add_css_class("gekko-list");
+        list_box.set_selection_mode(gtk4::SelectionMode::Single);
+
+        let list_scroller = gtk4::ScrolledWindow::builder()
+            .hexpand(true)
+            .vexpand(true)
+            .child(&list_box)
+            .build();
+        left_pane.append(&list_scroller);
+        paned.set_start_child(Some(&left_pane));
+
+        // Derecha: ficha de información e historial
+        let inspector = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+        inspector.add_css_class("gekko-inspector");
+        inspector.set_width_request(340);
+
+        let inspector_header = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+        inspector.append(&inspector_header);
+
+        let stack = gtk4::Stack::new();
+        stack.set_vexpand(true);
+        stack.set_hexpand(true);
+
+        let switcher = gtk4::StackSwitcher::new();
+        switcher.set_stack(Some(&stack));
+        switcher.set_halign(gtk4::Align::Start);
+        inspector.append(&switcher);
+
+        let inspector_info_box = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+        let info_scroller = gtk4::ScrolledWindow::builder()
+            .hexpand(true)
+            .vexpand(true)
+            .child(&inspector_info_box)
+            .build();
+        stack.add_titled(&info_scroller, Some("info"), "Información");
+
+        let inspector_history_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+        let history_scroller = gtk4::ScrolledWindow::builder()
+            .hexpand(true)
+            .vexpand(true)
+            .child(&inspector_history_box)
+            .build();
+        stack.add_titled(&history_scroller, Some("history"), "Historial");
+
+        inspector.append(&stack);
+        paned.set_end_child(Some(&inspector));
+
+        main_vbox.append(&paned);
+
+        // ── 5. Panel de log en vivo desplegable ──────────────────────────────
+        let log_revealer = gtk4::Revealer::new();
+        log_revealer.set_transition_type(gtk4::RevealerTransitionType::SlideUp);
+        log_revealer.set_reveal_child(false);
+
+        let log_frame = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+        log_frame.add_css_class("gekko-log-frame");
+
+        let log_header = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        let log_title = gtk4::Label::new(Some("Log en vivo"));
+        log_title.add_css_class("gekko-pkg-name");
+        log_title.set_hexpand(true);
+        log_title.set_halign(gtk4::Align::Start);
+
+        let clear_log_btn = gtk4::Button::with_label("Limpiar");
+        clear_log_btn.add_css_class("gekko-btn");
+        {
+            let tx = sender.input_sender().clone();
+            clear_log_btn.connect_clicked(move |_| {
+                let _ = tx.send(AppInput::ClearLog);
+            });
+        }
+        log_header.append(&log_title);
+        log_header.append(&clear_log_btn);
+        log_frame.append(&log_header);
+
+        let log_buffer = gtk4::TextBuffer::new(None);
+        let log_view = gtk4::TextView::with_buffer(&log_buffer);
+        log_view.add_css_class("gekko-log");
+        log_view.set_editable(false);
+        log_view.set_cursor_visible(false);
+        log_view.set_monospace(true);
+        log_view.set_wrap_mode(gtk4::WrapMode::WordChar);
+
+        let log_scroller = gtk4::ScrolledWindow::builder()
+            .hexpand(true)
+            .min_content_height(150)
+            .max_content_height(220)
+            .child(&log_view)
+            .build();
+        log_frame.append(&log_scroller);
+        log_revealer.set_child(Some(&log_frame));
+        main_vbox.append(&log_revealer);
+
+        // ── 6. Barra de estado y progreso ────────────────────────────────────
+        let statusbar = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+        statusbar.add_css_class("gekko-statusbar");
+        statusbar.set_valign(gtk4::Align::Center);
+
+        let spinner = gtk4::Spinner::new();
+        spinner.set_visible(false);
+        statusbar.append(&spinner);
+
+        let status_texts = gtk4::Box::new(gtk4::Orientation::Vertical, 1);
+        status_texts.set_hexpand(true);
+
+        let status_label = gtk4::Label::new(Some("Listo"));
+        status_label.add_css_class("gekko-pkg-name");
+        status_label.set_halign(gtk4::Align::Start);
+
+        let substatus_label = gtk4::Label::new(None);
+        substatus_label.add_css_class("gekko-subtitle");
+        substatus_label.set_halign(gtk4::Align::Start);
+        substatus_label.set_visible(false);
+
+        status_texts.append(&status_label);
+        status_texts.append(&substatus_label);
+        statusbar.append(&status_texts);
+
+        let progress_bar = gtk4::ProgressBar::new();
+        progress_bar.add_css_class("gekko-progress");
+        progress_bar.set_width_request(220);
+        progress_bar.set_show_text(true);
+        progress_bar.set_visible(false);
+        statusbar.append(&progress_bar);
+
+        let log_toggle = gtk4::ToggleButton::with_label("Log en vivo (0)");
+        log_toggle.add_css_class("gekko-btn");
+        {
+            let tx = sender.input_sender().clone();
+            log_toggle.connect_toggled(move |btn| {
+                let _ = tx.send(AppInput::ToggleLog(btn.is_active()));
+            });
+        }
+        statusbar.append(&log_toggle);
+
+        main_vbox.append(&statusbar);
+        root.set_child(Some(&main_vbox));
+
+        let model = Self {
+            backend,
+            provider,
+            state: UiState::new(theme_mode, palette.source_label),
+            mutation_running: false,
+            log_visible: false,
+            list_rev: 1,
+            inspector_rev: 1,
+            notices_rev: 1,
+            logs_rev: 1,
+            filters_rev: 1,
+        };
+
+        // Carga inicial del catálogo mock.
+        model.spawn_refresh(&sender);
+
+        let widgets = AppWidgets {
+            subtitle,
+            upgrade_all_btn,
+            refresh_btn,
+            status_all_btn,
+            status_installed_btn,
+            status_available_btn,
+            status_updates_btn,
+            gem_buttons,
+            notices_box,
+            list_box,
+            empty_list_label,
+            inspector_header,
+            inspector_info_box,
+            inspector_history_box,
+            spinner,
+            status_label,
+            substatus_label,
+            progress_bar,
+            log_toggle,
+            log_revealer,
+            log_view,
+            log_buffer,
+            rendered_list_rev: 0,
+            rendered_inspector_rev: 0,
+            rendered_notices_rev: 0,
+            rendered_logs_rev: 0,
+            rendered_filters_rev: 0,
+        };
+
+        ComponentParts { model, widgets }
+    }
+
+    fn update(&mut self, msg: Self::Input, sender: ComponentSender<Self>, root: &Self::Root) {
+        match msg {
+            AppInput::Refresh => {
+                self.spawn_refresh(&sender);
+            }
+            AppInput::SearchChanged(text) => {
+                self.state.search_text = text;
+                self.spawn_refresh(&sender);
+            }
+            AppInput::SetStatusFilter(filter) => {
+                self.filters_rev += 1;
+                if self.state.status_filter != filter {
+                    self.state.status_filter = filter;
+                    self.list_rev += 1;
+                }
+            }
+            AppInput::SetGemFilter(gem) => {
+                self.filters_rev += 1;
+                if self.state.selected_gem != gem {
+                    self.state.selected_gem = gem;
+                    self.spawn_refresh(&sender);
+                }
+            }
+            AppInput::SelectPackage(id) => {
+                self.state.selected_pkg = Some(id.clone());
+                self.state.selected_info = None;
+                self.state.selected_history.clear();
+                self.inspector_rev += 1;
+                self.spawn_load_details(id, &sender);
+            }
+            AppInput::Install(id) => {
+                if self.mutation_running {
+                    return;
+                }
+                self.mutation_running = true;
+                self.log_visible = true;
+                self.list_rev += 1;
+                let backend = self.backend.clone();
+                let tx = sender.input_sender().clone();
+                tokio::spawn(async move {
+                    let _ = backend.install(id).await;
+                    let _ = tx.send(AppInput::MutationDone);
+                });
+            }
+            AppInput::Uninstall(id) => {
+                if self.mutation_running {
+                    return;
+                }
+                self.mutation_running = true;
+                self.log_visible = true;
+                self.list_rev += 1;
+                let backend = self.backend.clone();
+                let tx = sender.input_sender().clone();
+                tokio::spawn(async move {
+                    let _ = backend.uninstall(id).await;
+                    let _ = tx.send(AppInput::MutationDone);
+                });
+            }
+            AppInput::Upgrade(ids) => {
+                if self.mutation_running || ids.is_empty() {
+                    return;
+                }
+                self.mutation_running = true;
+                self.log_visible = true;
+                self.list_rev += 1;
+                let backend = self.backend.clone();
+                let tx = sender.input_sender().clone();
+                tokio::spawn(async move {
+                    let _ = backend.upgrade(ids).await;
+                    let _ = tx.send(AppInput::MutationDone);
+                });
+            }
+            AppInput::UpgradeAll => {
+                let ids = self.state.update_package_ids();
+                if !ids.is_empty() {
+                    let _ = sender.input_sender().send(AppInput::Upgrade(ids));
+                }
+            }
+            AppInput::SetTheme(mode) => {
+                self.state.theme_mode = mode;
+                let palette = apply_theme(&self.provider, mode);
+                self.state.theme_source = palette.source_label;
+            }
+            AppInput::ReloadTheme => {
+                let palette = apply_theme(&self.provider, self.state.theme_mode);
+                self.state.theme_source = palette.source_label;
+            }
+            AppInput::DismissNotice(id) => {
+                self.state.dismiss_notice(id);
+                self.notices_rev += 1;
+            }
+            AppInput::ToggleLog(visible) => {
+                self.log_visible = visible;
+            }
+            AppInput::ClearLog => {
+                self.state.clear_logs();
+                self.logs_rev += 1;
+            }
+            AppInput::SearchLoaded(result) => {
+                self.state.set_search_result(result);
+                self.list_rev += 1;
+                if let Some(id) = self.state.selected_pkg.clone() {
+                    self.spawn_load_details(id, &sender);
+                } else if let Some(first) = self.state.filtered_packages().first() {
+                    let id = first.id.clone();
+                    self.state.selected_pkg = Some(id.clone());
+                    self.spawn_load_details(id, &sender);
+                }
+                self.inspector_rev += 1;
+            }
+            AppInput::UpdatesLoaded(updates) => {
+                self.state.set_updates(updates);
+                self.filters_rev += 1;
+            }
+            AppInput::DetailsLoaded { id, info, history } => {
+                if self.state.selected_pkg.as_ref() == Some(&id) {
+                    self.state.selected_info = info;
+                    self.state.selected_history = history;
+                    self.inspector_rev += 1;
+                }
+            }
+            AppInput::MutationDone => {
+                self.mutation_running = false;
+                self.list_rev += 1;
+                self.spawn_refresh(&sender);
+            }
+            AppInput::BackendEvent(event) => {
+                self.state.apply_event(&event);
+                match event {
+                    Event::TaskStarted { .. }
+                    | Event::Log { .. }
+                    | Event::TaskFinished { .. } => {
+                        self.logs_rev += 1;
+                    }
+                    Event::Message { .. } => {
+                        self.logs_rev += 1;
+                        self.notices_rev += 1;
+                    }
+                    Event::Confirm(req) => {
+                        self.logs_rev += 1;
+                        show_confirm_dialog(root, req, self.backend.clone());
+                    }
+                    Event::Status { .. } | Event::Substatus { .. } | Event::Progress { .. } => {}
+                }
+            }
+        }
+    }
+
+    fn update_view(&self, widgets: &mut Self::Widgets, sender: ComponentSender<Self>) {
+        widgets.subtitle.set_text(&format!(
+            "Tema: {} · Backend simulado (Fase 1)",
+            self.state.theme_source
+        ));
+
+        let update_count = self.state.updates.len();
+        widgets
+            .upgrade_all_btn
+            .set_label(&format!("Actualizar todo ({update_count})"));
+        widgets
+            .upgrade_all_btn
+            .set_sensitive(update_count > 0 && !self.mutation_running);
+        widgets.refresh_btn.set_sensitive(!self.mutation_running);
+
+        // Filtros
+        if widgets.rendered_filters_rev != self.filters_rev {
+            widgets.rendered_filters_rev = self.filters_rev;
+            set_toggle_silent(
+                &widgets.status_all_btn,
+                self.state.status_filter == StatusFilter::All,
+            );
+            set_toggle_silent(
+                &widgets.status_installed_btn,
+                self.state.status_filter == StatusFilter::Installed,
+            );
+            set_toggle_silent(
+                &widgets.status_available_btn,
+                self.state.status_filter == StatusFilter::Available,
+            );
+            widgets
+                .status_updates_btn
+                .set_label(&format!("Actualizaciones ({update_count})"));
+            set_toggle_silent(
+                &widgets.status_updates_btn,
+                self.state.status_filter == StatusFilter::Updates,
+            );
+
+            for (gem, btn) in &widgets.gem_buttons {
+                set_toggle_silent(btn, *gem == self.state.selected_gem);
+            }
+        }
+
+        // Avisos (`Event::Message`)
+        if widgets.rendered_notices_rev != self.notices_rev {
+            widgets.rendered_notices_rev = self.notices_rev;
+            clear_box(&widgets.notices_box);
+            widgets.notices_box.set_visible(!self.state.notices.is_empty());
+
+            for notice in &self.state.notices {
+                let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+                let css_class = match notice.level {
+                    MessageLevel::Info => "gekko-banner-info",
+                    MessageLevel::Warning => "gekko-banner-warning",
+                    MessageLevel::Error => "gekko-banner-error",
+                };
+                row.add_css_class(css_class);
+                row.set_valign(gtk4::Align::Center);
+
+                let text_box = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+                text_box.set_hexpand(true);
+
+                let t = gtk4::Label::new(Some(&notice.title));
+                t.add_css_class("gekko-pkg-name");
+                t.set_halign(gtk4::Align::Start);
+
+                let b = gtk4::Label::new(Some(&notice.body));
+                b.set_halign(gtk4::Align::Start);
+                b.set_wrap(true);
+                b.set_xalign(0.0);
+
+                text_box.append(&t);
+                text_box.append(&b);
+                row.append(&text_box);
+
+                let dismiss = gtk4::Button::with_label("×");
+                dismiss.add_css_class("gekko-btn");
+                let notice_id = notice.id;
+                let tx = sender.input_sender().clone();
+                dismiss.connect_clicked(move |_| {
+                    let _ = tx.send(AppInput::DismissNotice(notice_id));
+                });
+                row.append(&dismiss);
+                widgets.notices_box.append(&row);
+            }
+        }
+
+        // Tabla de paquetes
+        if widgets.rendered_list_rev != self.list_rev {
+            widgets.rendered_list_rev = self.list_rev;
+            clear_list_box(&widgets.list_box);
+
+            let filtered = self.state.filtered_packages();
+            widgets.empty_list_label.set_visible(filtered.is_empty());
+
+            for pkg in filtered {
+                let row = build_package_row(pkg, self.mutation_running, &sender);
+                let is_selected = self.state.selected_pkg.as_ref() == Some(&pkg.id);
+                widgets.list_box.append(&row);
+                if is_selected {
+                    widgets.list_box.select_row(Some(&row));
+                }
+            }
+        }
+
+        // Ficha de información e historial
+        if widgets.rendered_inspector_rev != self.inspector_rev {
+            widgets.rendered_inspector_rev = self.inspector_rev;
+            render_inspector(
+                widgets,
+                self.state.selected_package(),
+                self.state.selected_info.as_ref(),
+                &self.state.selected_history,
+                self.mutation_running,
+                &sender,
+            );
+        }
+
+        // Barra de estado y progreso
+        let task_active = self.state.active_task.is_some();
+        widgets.spinner.set_visible(task_active);
+        if task_active {
+            widgets.spinner.start();
+        } else {
+            widgets.spinner.stop();
+        }
+        widgets.status_label.set_text(&self.state.status_text);
+        widgets
+            .substatus_label
+            .set_visible(!self.state.substatus_text.is_empty());
+        widgets.substatus_label.set_text(&self.state.substatus_text);
+
+        if let Some(percent) = self.state.progress {
+            widgets.progress_bar.set_visible(true);
+            widgets
+                .progress_bar
+                .set_fraction(f64::from(percent) / 100.0);
+            widgets.progress_bar.set_text(Some(&format!("{percent}%")));
+        } else if task_active {
+            widgets.progress_bar.set_visible(true);
+            widgets.progress_bar.pulse();
+            widgets.progress_bar.set_text(Some("Trabajando…"));
+        } else {
+            widgets.progress_bar.set_visible(false);
+        }
+
+        // Log en vivo
+        widgets
+            .log_toggle
+            .set_label(&format!("Log en vivo ({})", self.state.logs.len()));
+        set_toggle_silent(&widgets.log_toggle, self.log_visible);
+        widgets.log_revealer.set_reveal_child(self.log_visible);
+
+        if widgets.rendered_logs_rev != self.logs_rev {
+            widgets.rendered_logs_rev = self.logs_rev;
+            let text = self.state.logs.join("\n");
+            widgets.log_buffer.set_text(&text);
+            let mut end_iter = widgets.log_buffer.end_iter();
+            widgets
+                .log_view
+                .scroll_to_iter(&mut end_iter, 0.0, false, 0.0, 1.0);
+        }
+    }
+}
+
+fn build_package_row(
+    pkg: &Package,
+    busy: bool,
+    sender: &ComponentSender<GekkoApp>,
+) -> gtk4::ListBoxRow {
+    let row = gtk4::ListBoxRow::new();
+    let hbox = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+    hbox.set_valign(gtk4::Align::Center);
+
+    // Columna 1: Nombre, resumen e id técnico
+    let info_col = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+    info_col.set_hexpand(true);
+
+    let name_line = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    let name_lbl = gtk4::Label::new(Some(&pkg.display_name));
+    name_lbl.add_css_class("gekko-pkg-name");
+    name_lbl.set_halign(gtk4::Align::Start);
+    name_line.append(&name_lbl);
+
+    if pkg.display_name.to_lowercase() != pkg.id.name.to_lowercase() {
+        let tech_lbl = gtk4::Label::new(Some(&pkg.id.name));
+        tech_lbl.add_css_class("gekko-pkg-id");
+        name_line.append(&tech_lbl);
+    }
+    info_col.append(&name_line);
+
+    if let Some(summary) = &pkg.summary {
+        let sum_lbl = gtk4::Label::new(Some(summary));
+        sum_lbl.add_css_class("gekko-pkg-summary");
+        sum_lbl.set_halign(gtk4::Align::Start);
+        sum_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        info_col.append(&sum_lbl);
+    }
+    hbox.append(&info_col);
+
+    // Columna 2: Gem + Origen
+    let gem_col = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+    gem_col.set_width_request(135);
+    let gem_badge = gtk4::Label::new(Some(gem_display_name(pkg.id.gem)));
+    gem_badge.add_css_class("gekko-badge");
+    match pkg.id.gem {
+        GemId::Arch => gem_badge.add_css_class("gekko-badge-arch"),
+        GemId::Flatpak => gem_badge.add_css_class("gekko-badge-flatpak"),
+        _ => {}
+    }
+    let origin_badge = gtk4::Label::new(Some(&pkg.id.origin));
+    origin_badge.add_css_class("gekko-badge");
+    gem_col.append(&gem_badge);
+    gem_col.append(&origin_badge);
+    hbox.append(&gem_col);
+
+    // Columna 3: Tipo
+    let kind_lbl = gtk4::Label::new(Some(kind_label(pkg.kind)));
+    kind_lbl.add_css_class("gekko-pkg-id");
+    kind_lbl.set_width_chars(10);
+    kind_lbl.set_halign(gtk4::Align::Start);
+    hbox.append(&kind_lbl);
+
+    // Columna 4: Versión / Estado
+    let ver_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+    ver_box.set_width_request(165);
+    if pkg.has_update() {
+        let text = format!(
+            "{} → {}",
+            pkg.installed_version.as_deref().unwrap_or("-"),
+            pkg.latest_version.as_deref().unwrap_or("-")
+        );
+        let badge = gtk4::Label::new(Some(&text));
+        badge.add_css_class("gekko-badge");
+        badge.add_css_class("gekko-badge-update");
+        ver_box.append(&badge);
+    } else if let Some(installed) = &pkg.installed_version {
+        let badge = gtk4::Label::new(Some(installed));
+        badge.add_css_class("gekko-badge");
+        badge.add_css_class("gekko-badge-installed");
+        ver_box.append(&badge);
+    } else {
+        let avail = gtk4::Label::new(Some(pkg.latest_version.as_deref().unwrap_or("-")));
+        avail.add_css_class("gekko-pkg-summary");
+        ver_box.append(&avail);
+    }
+    hbox.append(&ver_box);
+
+    // Columna 5: Botones de acción
+    let actions = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    actions.set_halign(gtk4::Align::End);
+    actions.set_width_request(160);
+
+    let info_btn = gtk4::Button::with_label("Info");
+    info_btn.add_css_class("gekko-btn");
+    {
+        let id = pkg.id.clone();
+        let tx = sender.input_sender().clone();
+        info_btn.connect_clicked(move |_| {
+            let _ = tx.send(AppInput::SelectPackage(id.clone()));
+        });
+    }
+    actions.append(&info_btn);
+
+    if pkg.has_update() {
+        let upd_btn = gtk4::Button::with_label("Actualizar");
+        upd_btn.add_css_class("gekko-btn-primary");
+        upd_btn.set_sensitive(!busy);
+        let id = pkg.id.clone();
+        let tx = sender.input_sender().clone();
+        upd_btn.connect_clicked(move |_| {
+            let _ = tx.send(AppInput::Upgrade(vec![id.clone()]));
+        });
+        actions.append(&upd_btn);
+    } else if pkg.is_installed() {
+        let rm_btn = gtk4::Button::with_label("Desinstalar");
+        rm_btn.add_css_class("gekko-btn-danger");
+        rm_btn.set_sensitive(!busy);
+        let id = pkg.id.clone();
+        let tx = sender.input_sender().clone();
+        rm_btn.connect_clicked(move |_| {
+            let _ = tx.send(AppInput::Uninstall(id.clone()));
+        });
+        actions.append(&rm_btn);
+    } else {
+        let inst_btn = gtk4::Button::with_label("Instalar");
+        inst_btn.add_css_class("gekko-btn-primary");
+        inst_btn.set_sensitive(!busy);
+        let id = pkg.id.clone();
+        let tx = sender.input_sender().clone();
+        inst_btn.connect_clicked(move |_| {
+            let _ = tx.send(AppInput::Install(id.clone()));
+        });
+        actions.append(&inst_btn);
+    }
+
+    hbox.append(&actions);
+    row.set_child(Some(&hbox));
+
+    // Clic sobre la fila abre la ficha de información e historial.
+    let click = gtk4::GestureClick::new();
+    let id = pkg.id.clone();
+    let tx = sender.input_sender().clone();
+    click.connect_pressed(move |_, _, _, _| {
+        let _ = tx.send(AppInput::SelectPackage(id.clone()));
+    });
+    row.add_controller(click);
+
+    row
+}
+
+fn render_inspector(
+    widgets: &AppWidgets,
+    pkg: Option<&Package>,
+    info: Option<&PackageInfo>,
+    history: &[HistoryEntry],
+    busy: bool,
+    sender: &ComponentSender<GekkoApp>,
+) {
+    clear_box(&widgets.inspector_header);
+    clear_box(&widgets.inspector_info_box);
+    clear_box(&widgets.inspector_history_box);
+
+    let Some(pkg) = pkg else {
+        let placeholder = gtk4::Label::new(Some(
+            "Selecciona un paquete de la tabla para ver su información e historial.",
+        ));
+        placeholder.add_css_class("gekko-pkg-summary");
+        placeholder.set_wrap(true);
+        placeholder.set_margin_top(20);
+        widgets.inspector_info_box.append(&placeholder);
+        return;
+    };
+
+    // Cabecera de la ficha
+    let title = gtk4::Label::new(Some(&pkg.display_name));
+    title.add_css_class("gekko-title");
+    title.set_halign(gtk4::Align::Start);
+    title.set_wrap(true);
+    widgets.inspector_header.append(&title);
+
+    let id_lbl = gtk4::Label::new(Some(&pkg.id.to_string()));
+    id_lbl.add_css_class("gekko-pkg-id");
+    id_lbl.set_halign(gtk4::Align::Start);
+    id_lbl.set_selectable(true);
+    widgets.inspector_header.append(&id_lbl);
+
+    let action_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    if pkg.is_installed() {
+        if pkg.has_update() {
+            let upd = gtk4::Button::with_label("Actualizar");
+            upd.add_css_class("gekko-btn-primary");
+            upd.set_sensitive(!busy);
+            let id = pkg.id.clone();
+            let tx = sender.input_sender().clone();
+            upd.connect_clicked(move |_| {
+                let _ = tx.send(AppInput::Upgrade(vec![id.clone()]));
+            });
+            action_row.append(&upd);
+        }
+        let rm = gtk4::Button::with_label("Desinstalar");
+        rm.add_css_class("gekko-btn-danger");
+        rm.set_sensitive(!busy);
+        let id = pkg.id.clone();
+        let tx = sender.input_sender().clone();
+        rm.connect_clicked(move |_| {
+            let _ = tx.send(AppInput::Uninstall(id.clone()));
+        });
+        action_row.append(&rm);
+    } else {
+        let inst = gtk4::Button::with_label("Instalar");
+        inst.add_css_class("gekko-btn-primary");
+        inst.set_sensitive(!busy);
+        let id = pkg.id.clone();
+        let tx = sender.input_sender().clone();
+        inst.connect_clicked(move |_| {
+            let _ = tx.send(AppInput::Install(id.clone()));
+        });
+        action_row.append(&inst);
+    }
+    widgets.inspector_header.append(&action_row);
+
+    // Pestaña Información
+    if let Some(info) = info {
+        if let Some(desc) = &info.description {
+            let card = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+            card.add_css_class("gekko-card");
+            let hdr = gtk4::Label::new(Some("Descripción"));
+            hdr.add_css_class("gekko-subtitle");
+            hdr.set_halign(gtk4::Align::Start);
+            let body = gtk4::Label::new(Some(desc));
+            body.set_halign(gtk4::Align::Start);
+            body.set_wrap(true);
+            body.set_xalign(0.0);
+            card.append(&hdr);
+            card.append(&body);
+            widgets.inspector_info_box.append(&card);
+        }
+
+        let meta_card = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+        meta_card.add_css_class("gekko-card");
+
+        append_kv(&meta_card, "Tipo", kind_label(pkg.kind));
+        append_kv(
+            &meta_card,
+            "Tamaño instalado",
+            &format_size(pkg.installed_size),
+        );
+        if let Some(license) = &info.license {
+            append_kv(&meta_card, "Licencia", license);
+        }
+        for field in &info.fields {
+            append_kv(&meta_card, translate_info_key(&field.key), &field.value);
+        }
+        if let Some(url) = &info.homepage {
+            let link = gtk4::LinkButton::with_label(url, url);
+            link.set_halign(gtk4::Align::Start);
+            meta_card.append(&link);
+        }
+
+        widgets.inspector_info_box.append(&meta_card);
+    } else {
+        let loading = gtk4::Label::new(Some("Cargando información…"));
+        loading.add_css_class("gekko-pkg-summary");
+        loading.set_halign(gtk4::Align::Start);
+        widgets.inspector_info_box.append(&loading);
+    }
+
+    // Pestaña Historial
+    if history.is_empty() {
+        let empty = gtk4::Label::new(Some("Sin historial disponible para este paquete."));
+        empty.add_css_class("gekko-pkg-summary");
+        empty.set_halign(gtk4::Align::Start);
+        empty.set_wrap(true);
+        widgets.inspector_history_box.append(&empty);
+    } else {
+        for entry in history {
+            let card = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+            card.add_css_class("gekko-card");
+            card.set_valign(gtk4::Align::Center);
+
+            let left = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+            left.set_hexpand(true);
+
+            let ver_text = if entry.version.is_empty() {
+                "No instalado".to_string()
+            } else {
+                entry.version.clone()
+            };
+            let ver = gtk4::Label::new(Some(&ver_text));
+            ver.add_css_class("gekko-pkg-name");
+            ver.set_halign(gtk4::Align::Start);
+            left.append(&ver);
+
+            if let Some(date) = &entry.date {
+                let d = gtk4::Label::new(Some(date));
+                d.add_css_class("gekko-subtitle");
+                d.set_halign(gtk4::Align::Start);
+                left.append(&d);
+            }
+            card.append(&left);
+
+            if entry.is_current {
+                let badge = gtk4::Label::new(Some("Actual"));
+                badge.add_css_class("gekko-badge");
+                badge.add_css_class("gekko-badge-installed");
+                card.append(&badge);
+            }
+
+            widgets.inspector_history_box.append(&card);
+        }
+    }
+}
+
+fn append_kv(parent: &gtk4::Box, key: &str, value: &str) {
+    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let k = gtk4::Label::new(Some(key));
+    k.add_css_class("gekko-subtitle");
+    k.set_halign(gtk4::Align::Start);
+    k.set_hexpand(true);
+
+    let v = gtk4::Label::new(Some(value));
+    v.add_css_class("gekko-pkg-name");
+    v.set_halign(gtk4::Align::End);
+    v.set_selectable(true);
+
+    row.append(&k);
+    row.append(&v);
+    parent.append(&row);
+}
+
+fn make_status_chip(
+    filter: StatusFilter,
+    active: bool,
+    sender: &ComponentSender<GekkoApp>,
+) -> gtk4::ToggleButton {
+    let btn = gtk4::ToggleButton::with_label(filter.label());
+    btn.add_css_class("gekko-chip");
+    btn.set_active(active);
+    let tx = sender.input_sender().clone();
+    btn.connect_clicked(move |_| {
+        let _ = tx.send(AppInput::SetStatusFilter(filter));
+    });
+    btn
+}
+
+fn make_gem_chip(
+    gem: Option<GemId>,
+    label: &str,
+    active: bool,
+    sender: &ComponentSender<GekkoApp>,
+) -> gtk4::ToggleButton {
+    let btn = gtk4::ToggleButton::with_label(label);
+    btn.add_css_class("gekko-chip");
+    btn.set_active(active);
+    let tx = sender.input_sender().clone();
+    btn.connect_clicked(move |_| {
+        let _ = tx.send(AppInput::SetGemFilter(gem));
+    });
+    btn
+}
+
+fn make_quick_btn(
+    label: &str,
+    input: AppInput,
+    sender: &ComponentSender<GekkoApp>,
+) -> gtk4::Button {
+    let btn = gtk4::Button::with_label(label);
+    btn.add_css_class("gekko-btn");
+    let tx = sender.input_sender().clone();
+    match input {
+        AppInput::Install(id) => {
+            btn.connect_clicked(move |_| {
+                let _ = tx.send(AppInput::Install(id.clone()));
+            });
+        }
+        AppInput::Uninstall(id) => {
+            btn.connect_clicked(move |_| {
+                let _ = tx.send(AppInput::Uninstall(id.clone()));
+            });
+        }
+        _ => {}
+    }
+    btn
+}
+
+fn gem_display_name(gem: GemId) -> &'static str {
+    match gem {
+        GemId::Arch => "Arch",
+        GemId::Flatpak => "Flatpak",
+        GemId::Eopkg => "eopkg",
+        GemId::AppImage => "AppImage",
+        GemId::Github => "GitHub",
+    }
+}
+
+fn set_toggle_silent(btn: &gtk4::ToggleButton, active: bool) {
+    if btn.is_active() != active {
+        btn.set_active(active);
+    }
+}
+
+fn clear_box(container: &gtk4::Box) {
+    while let Some(child) = container.first_child() {
+        container.remove(&child);
+    }
+}
+
+fn clear_list_box(list: &gtk4::ListBox) {
+    while let Some(child) = list.first_child() {
+        list.remove(&child);
+    }
+}
