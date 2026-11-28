@@ -1,0 +1,22 @@
+[workspace]
+resolver = "3"
+members = ["crates/gekko-core", "crates/gekko-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Zlib"
+rust-version = "1.85"
+
+[workspace.dependencies]
+gekko-core = { path = "crates/gekko-core" }
+async-trait = "0.1"
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+tokio = { version = "1", features = ["sync", "time", "macros", "rt-multi-thread"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }

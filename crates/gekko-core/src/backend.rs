@@ -1,0 +1,212 @@
+//! Punto de entrada único para la interfaz: agrega todas las gems y reparte los eventos.
+
+use crate::error::{Error, Result};
+use crate::event::{ConfirmResponse, Event, MessageLevel, TaskId, next_id};
+use crate::gem::{Gem, Pending, TaskContext};
+use crate::model::{
+    GemId, HistoryEntry, Package, PackageId, PackageInfo, PackageUpdate, Query, SearchResult,
+};
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::sync::Arc;
+use tokio::sync::broadcast;
+use tokio::task::JoinSet;
+
+/// Capacidad del canal de eventos. Un receptor que se atrasa más que esto pierde los eventos
+/// más viejos (`RecvError::Lagged`); solo debería pasar con logs muy largos.
+const EVENT_CAPACITY: usize = 1024;
+
+/// Fachada que usa la interfaz. Es barata de clonar y se puede compartir entre hilos.
+#[derive(Clone)]
+pub struct Backend {
+    gems: Arc<Vec<Arc<dyn Gem>>>,
+    events: broadcast::Sender<Event>,
+    pending: Pending,
+}
+
+impl Backend {
+    pub fn new(gems: Vec<Arc<dyn Gem>>) -> Self {
+        let (events, _) = broadcast::channel(EVENT_CAPACITY);
+        Self {
+            gems: Arc::new(gems),
+            events,
+            pending: Pending::default(),
+        }
+    }
+
+    /// Recibe todos los eventos que se emitan a partir de ahora. Se puede llamar varias veces
+    /// (ventana principal, bandeja…).
+    pub fn subscribe(&self) -> broadcast::Receiver<Event> {
+        self.events.subscribe()
+    }
+
+    /// Responde a un `Event::Confirm`. Devuelve `false` si la pregunta ya no existe.
+    pub fn respond(&self, response: ConfirmResponse) -> bool {
+        let sender = self
+            .pending
+            .lock()
+            .ok()
+            .and_then(|mut pending| pending.remove(&response.id));
+        sender.is_some_and(|tx| tx.send(response).is_ok())
+    }
+
+    pub fn gem_ids(&self) -> Vec<GemId> {
+        self.gems.iter().map(|g| g.id()).collect()
+    }
+
+    fn gem(&self, id: GemId) -> Result<Arc<dyn Gem>> {
+        self.gems
+            .iter()
+            .find(|g| g.id() == id)
+            .cloned()
+            .ok_or(Error::GemDisabled(id))
+    }
+
+    fn selected_gems(&self, filter: &[GemId]) -> Vec<Arc<dyn Gem>> {
+        self.gems
+            .iter()
+            .filter(|g| filter.is_empty() || filter.contains(&g.id()))
+            .cloned()
+            .collect()
+    }
+
+    /// Envuelve una operación en `TaskStarted` / `TaskFinished`.
+    async fn run_task<T, F, Fut>(&self, title: String, op: F) -> Result<T>
+    where
+        F: FnOnce(TaskContext) -> Fut,
+        Fut: Future<Output = Result<T>>,
+    {
+        let task = TaskId(next_id());
+        let _ = self.events.send(Event::TaskStarted { task, title });
+        let ctx = TaskContext::new(task, self.events.clone(), self.pending.clone());
+        let result = op(ctx.clone()).await;
+        if let Err(err) = &result
+            && !matches!(err, Error::Cancelled)
+        {
+            ctx.message(MessageLevel::Error, "Error", err.to_string());
+        }
+        let _ = self.events.send(Event::TaskFinished {
+            task,
+            success: result.is_ok(),
+        });
+        result
+    }
+
+    /// Ejecuta `op` en todas las gems a la vez. Una gem que falla se informa con un aviso y no
+    /// tumba al resto.
+    async fn fan_out<T, F, Fut>(&self, gems: Vec<Arc<dyn Gem>>, ctx: &TaskContext, op: F) -> Vec<T>
+    where
+        T: Send + 'static,
+        F: Fn(Arc<dyn Gem>, TaskContext) -> Fut,
+        Fut: Future<Output = Result<T>> + Send + 'static,
+    {
+        let mut set = JoinSet::new();
+        for gem in gems {
+            let id = gem.id();
+            let fut = op(gem, ctx.clone());
+            set.spawn(async move { (id, fut.await) });
+        }
+        let mut out = Vec::new();
+        while let Some(joined) = set.join_next().await {
+            match joined {
+                Ok((_, Ok(value))) => out.push(value),
+                Ok((id, Err(err))) => {
+                    ctx.message(MessageLevel::Warning, id.as_str(), err.to_string())
+                }
+                Err(join_err) => ctx.message(MessageLevel::Error, "gem", join_err.to_string()),
+            }
+        }
+        out
+    }
+
+    pub async fn search(&self, query: Query) -> Result<SearchResult> {
+        let gems = self.selected_gems(&query.gems);
+        let title = format!("Buscando «{}»", query.text);
+        self.run_task(title, |ctx| async move {
+            let query = Arc::new(query);
+            let parts = self
+                .fan_out(gems, &ctx, move |gem, ctx| {
+                    let query = Arc::clone(&query);
+                    async move { gem.search(&query, &ctx).await }
+                })
+                .await;
+            let mut result = SearchResult::default();
+            parts.into_iter().for_each(|part| result.extend(part));
+            Ok(result)
+        })
+        .await
+    }
+
+    pub async fn installed(&self) -> Result<Vec<Package>> {
+        let gems = self.selected_gems(&[]);
+        self.run_task("Leyendo paquetes instalados".into(), |ctx| async move {
+            let parts = self
+                .fan_out(
+                    gems,
+                    &ctx,
+                    |gem, ctx| async move { gem.installed(&ctx).await },
+                )
+                .await;
+            Ok(parts.into_iter().flatten().collect())
+        })
+        .await
+    }
+
+    pub async fn updates(&self) -> Result<Vec<PackageUpdate>> {
+        let gems = self.selected_gems(&[]);
+        self.run_task("Buscando actualizaciones".into(), |ctx| async move {
+            let parts = self
+                .fan_out(
+                    gems,
+                    &ctx,
+                    |gem, ctx| async move { gem.updates(&ctx).await },
+                )
+                .await;
+            Ok(parts.into_iter().flatten().collect())
+        })
+        .await
+    }
+
+    pub async fn install(&self, id: PackageId) -> Result<()> {
+        let gem = self.gem(id.gem)?;
+        self.run_task(format!("Instalando {}", id.name), |ctx| async move {
+            gem.install(&id, &ctx).await
+        })
+        .await
+    }
+
+    pub async fn uninstall(&self, id: PackageId) -> Result<()> {
+        let gem = self.gem(id.gem)?;
+        self.run_task(format!("Desinstalando {}", id.name), |ctx| async move {
+            gem.uninstall(&id, &ctx).await
+        })
+        .await
+    }
+
+    /// Actualiza los paquetes indicados, gem por gem (pacman no admite transacciones en paralelo).
+    pub async fn upgrade(&self, ids: Vec<PackageId>) -> Result<()> {
+        let mut by_gem: BTreeMap<GemId, Vec<PackageId>> = BTreeMap::new();
+        for id in ids {
+            by_gem.entry(id.gem).or_default().push(id);
+        }
+        let mut gems = Vec::with_capacity(by_gem.len());
+        for (gem_id, pkgs) in by_gem {
+            gems.push((self.gem(gem_id)?, pkgs));
+        }
+        self.run_task("Actualizando".into(), |ctx| async move {
+            for (gem, pkgs) in gems {
+                gem.upgrade(&pkgs, &ctx).await?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn info(&self, id: &PackageId) -> Result<PackageInfo> {
+        self.gem(id.gem)?.info(id).await
+    }
+
+    pub async fn history(&self, id: &PackageId) -> Result<Vec<HistoryEntry>> {
+        self.gem(id.gem)?.history(id).await
+    }
+}

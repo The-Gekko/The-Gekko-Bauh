@@ -1,0 +1,16 @@
+[package]
+name = "gekko-core"
+description = "Contrato entre la interfaz y los gestores de paquetes de gekko-bauh"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true
