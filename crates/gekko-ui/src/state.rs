@@ -94,6 +94,7 @@ impl UiState {
         self.packages.clear();
         self.packages.extend(result.installed);
         self.packages.extend(result.available);
+        self.sync_updates_into_packages();
 
         if let Some(selected) = &self.selected_pkg
             && !self.packages.iter().any(|p| &p.id == selected)
@@ -104,8 +105,29 @@ impl UiState {
         }
     }
 
-    pub fn set_updates(&mut self, updates: Vec<PackageUpdate>) {
+    /// Actualiza la lista de actualizaciones y sincroniza `latest_version` en `self.packages`.
+    /// Devuelve `true` si cambió la versión disponible de algún paquete ya cargado.
+    pub fn set_updates(&mut self, updates: Vec<PackageUpdate>) -> bool {
         self.updates = updates;
+        self.sync_updates_into_packages()
+    }
+
+    fn sync_updates_into_packages(&mut self) -> bool {
+        let mut changed = false;
+        for upd in &self.updates {
+            if let Some(pkg) = self
+                .packages
+                .iter_mut()
+                .find(|p| p.id.gem == upd.id.gem && p.id.name == upd.id.name)
+            {
+                let target = Some(upd.to_version.clone());
+                if pkg.latest_version != target {
+                    pkg.latest_version = target;
+                    changed = true;
+                }
+            }
+        }
+        changed
     }
 
     /// Paquetes visibles tras aplicar el filtro de estado y de gem.
@@ -276,8 +298,16 @@ pub fn format_size(bytes: Option<u64>) -> String {
 pub fn translate_info_key(key: &str) -> &str {
     match key {
         "info.origin" => "Origen",
-        "info.version" => "Versión instalada",
+        "info.version" => "Versión",
         "info.latest" => "Última versión",
+        "info.installed" => "Versión instalada",
+        "info.votes" => "Votos (AUR)",
+        "info.popularity" => "Popularidad (AUR)",
+        "info.maintainer" => "Mantenedor",
+        "info.packager" => "Empaquetador",
+        "info.build_date" => "Fecha de compilación",
+        "info.depends" => "Dependencias",
+        "info.out_of_date" => "Desactualizado en AUR",
         other => other,
     }
 }
@@ -521,5 +551,36 @@ mod tests {
         state.selected_gem = None;
         state.status_filter = StatusFilter::Updates;
         assert!(state.filtered_packages().iter().all(|p| p.has_update()));
+    }
+
+    #[test]
+    fn set_updates_syncs_latest_version_for_update_filter() {
+        let mut state = UiState::new(ThemeMode::Matugen, "test".into());
+        let pkg = Package {
+            id: PackageId::new(GemId::Arch, "extra", "firefox"),
+            display_name: "firefox".into(),
+            summary: Some("Navegador".into()),
+            kind: PackageKind::App,
+            installed_version: Some("133.0-1".into()),
+            latest_version: Some("133.0-1".into()),
+            icon: None,
+            installed_size: Some(1024),
+            ignored_updates: false,
+        };
+        state.set_search_result(SearchResult {
+            installed: vec![pkg],
+            available: Vec::new(),
+        });
+        assert!(!state.packages[0].has_update());
+
+        let changed = state.set_updates(vec![PackageUpdate {
+            id: PackageId::new(GemId::Arch, "extra", "firefox"),
+            from_version: "133.0-1".into(),
+            to_version: "134.0-1".into(),
+        }]);
+        assert!(changed);
+        assert!(state.packages[0].has_update());
+        state.status_filter = StatusFilter::Updates;
+        assert_eq!(state.filtered_packages().len(), 1);
     }
 }

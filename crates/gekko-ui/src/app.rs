@@ -1,4 +1,4 @@
-//! Ventana principal de `gekko-bauh` (Fase 1, GTK4 + relm4, solo contra `Backend::mock()`).
+//! Ventana principal de `gekko-bauh` (GTK4 + relm4, con `gem-arch` real o `--mock`).
 
 use crate::confirm::show_confirm_dialog;
 use crate::state::{StatusFilter, UiState, format_size, kind_label, translate_info_key};
@@ -9,14 +9,28 @@ use gekko_core::{
 };
 use gtk4::prelude::*;
 use relm4::{Component, ComponentParts, ComponentSender};
+use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
+
+/// Número de filas creadas por lote en `gtk4::ListBox` para mantener la tabla fluida con ~1000+ paquetes.
+pub const PAGE_SIZE: usize = 80;
+/// Espera tras escribir en la búsqueda antes de consultar libalpm y el RPC del AUR.
+const SEARCH_DEBOUNCE_MS: u64 = 280;
+
+pub struct AppInit {
+    pub backend: Backend,
+    pub is_mock: bool,
+}
 
 pub struct GekkoApp {
     backend: Backend,
+    is_mock: bool,
     provider: gtk4::CssProvider,
     state: UiState,
     mutation_running: bool,
     log_visible: bool,
+    search_seq: u64,
+    visible_limit: usize,
     // Contadores de revisión para evitar reconstrucciones innecesarias de widgets.
     list_rev: u64,
     inspector_rev: u64,
@@ -29,8 +43,11 @@ pub struct GekkoApp {
 pub enum AppInput {
     Refresh,
     SearchChanged(String),
+    SearchSubmit(String),
+    RunSearch(u64),
     SetStatusFilter(StatusFilter),
     SetGemFilter(Option<GemId>),
+    LoadMoreRows,
     SelectPackage(PackageId),
     Install(PackageId),
     Uninstall(PackageId),
@@ -42,7 +59,10 @@ pub enum AppInput {
     ToggleLog(bool),
     ClearLog,
     // Resultados asíncronos desde `Backend`.
-    SearchLoaded(SearchResult),
+    SearchLoaded {
+        seq: u64,
+        result: SearchResult,
+    },
     UpdatesLoaded(Vec<PackageUpdate>),
     DetailsLoaded {
         id: PackageId,
@@ -63,8 +83,11 @@ pub struct AppWidgets {
     status_updates_btn: gtk4::ToggleButton,
     gem_buttons: Vec<(Option<GemId>, gtk4::ToggleButton)>,
     notices_box: gtk4::Box,
+    col_pkg_label: gtk4::Label,
     list_box: gtk4::ListBox,
     empty_list_label: gtk4::Label,
+    load_more_row: Option<gtk4::ListBoxRow>,
+    rendered_rows: usize,
     inspector_header: gtk4::Box,
     inspector_info_box: gtk4::Box,
     inspector_history_box: gtk4::Box,
@@ -85,18 +108,50 @@ pub struct AppWidgets {
 }
 
 impl GekkoApp {
-    fn spawn_refresh(&self, sender: &ComponentSender<Self>) {
+    fn mode_badge(&self) -> &'static str {
+        if self.is_mock {
+            "Backend simulado (--mock)"
+        } else {
+            "Arch Linux (libalpm + AUR)"
+        }
+    }
+
+    fn spawn_load_catalog(&self, seq: u64, sender: &ComponentSender<Self>) {
         let query = self.state.build_query();
+        let backend = self.backend.clone();
+        let is_mock = self.is_mock;
+        let tx = sender.input_sender().clone();
+
+        tokio::spawn(async move {
+            let outcome = if !is_mock && query.text.is_empty() {
+                backend.installed().await.map(|installed| SearchResult {
+                    installed,
+                    available: Vec::new(),
+                })
+            } else {
+                backend.search(query).await
+            };
+            if let Ok(result) = outcome {
+                let _ = tx.send(AppInput::SearchLoaded { seq, result });
+            }
+        });
+    }
+
+    fn spawn_load_updates(&self, sender: &ComponentSender<Self>) {
         let backend = self.backend.clone();
         let tx = sender.input_sender().clone();
         tokio::spawn(async move {
-            if let Ok(result) = backend.search(query).await {
-                let _ = tx.send(AppInput::SearchLoaded(result));
-            }
             if let Ok(updates) = backend.updates().await {
                 let _ = tx.send(AppInput::UpdatesLoaded(updates));
             }
         });
+    }
+
+    fn spawn_refresh(&mut self, sender: &ComponentSender<Self>) {
+        self.search_seq += 1;
+        let seq = self.search_seq;
+        self.spawn_load_catalog(seq, sender);
+        self.spawn_load_updates(sender);
     }
 
     fn spawn_load_details(&self, id: PackageId, sender: &ComponentSender<Self>) {
@@ -112,7 +167,7 @@ impl GekkoApp {
 
 impl Component for GekkoApp {
     type CommandOutput = ();
-    type Init = Backend;
+    type Init = AppInit;
     type Input = AppInput;
     type Output = ();
     type Root = gtk4::Window;
@@ -129,10 +184,11 @@ impl Component for GekkoApp {
     }
 
     fn init(
-        backend: Self::Init,
+        init: Self::Init,
         root: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
+        let AppInit { backend, is_mock } = init;
         let theme_mode = ThemeMode::Matugen;
         let (provider, palette) = attach_provider(theme_mode);
         let gems = backend.gem_ids();
@@ -170,8 +226,13 @@ impl Component for GekkoApp {
         title.add_css_class("gekko-title");
         title.set_halign(gtk4::Align::Start);
 
+        let initial_mode = if is_mock {
+            "Backend simulado (--mock)"
+        } else {
+            "Arch Linux (libalpm + AUR)"
+        };
         let subtitle = gtk4::Label::new(Some(&format!(
-            "Tema: {} · Backend simulado (Fase 1)",
+            "Tema: {} · {initial_mode}",
             palette.source_label
         )));
         subtitle.add_css_class("gekko-subtitle");
@@ -233,7 +294,11 @@ impl Component for GekkoApp {
 
         let search_entry = gtk4::SearchEntry::new();
         search_entry.add_css_class("gekko-search");
-        search_entry.set_placeholder_text(Some("Buscar paquetes por nombre o descripción…"));
+        search_entry.set_placeholder_text(Some(if is_mock {
+            "Buscar paquetes por nombre o descripción…"
+        } else {
+            "Buscar en repositorios oficiales y AUR (Enter o escribe 2+ letras)…"
+        }));
         search_entry.set_hexpand(true);
         {
             let tx = sender.input_sender().clone();
@@ -244,7 +309,7 @@ impl Component for GekkoApp {
         {
             let tx = sender.input_sender().clone();
             search_entry.connect_activate(move |entry| {
-                let _ = tx.send(AppInput::SearchChanged(entry.text().to_string()));
+                let _ = tx.send(AppInput::SearchSubmit(entry.text().to_string()));
             });
         }
         top_controls.append(&search_entry);
@@ -262,7 +327,7 @@ impl Component for GekkoApp {
 
         toolbar.append(&top_controls);
 
-        // Segunda fila: chips por gem + accesos rápidos a casos del mock.
+        // Segunda fila: chips por gem (+ accesos rápidos en modo `--mock`).
         let second_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
 
         let gem_caption = gtk4::Label::new(Some("Origen (gem):"));
@@ -281,29 +346,31 @@ impl Component for GekkoApp {
             gem_buttons.push((Some(*gem), btn));
         }
 
-        let spacer = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-        spacer.set_hexpand(true);
-        second_row.append(&spacer);
+        if is_mock {
+            let spacer = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+            spacer.set_hexpand(true);
+            second_row.append(&spacer);
 
-        let mock_label = gtk4::Label::new(Some("Pruebas mock:"));
-        mock_label.add_css_class("gekko-subtitle");
-        second_row.append(&mock_label);
+            let mock_label = gtk4::Label::new(Some("Pruebas mock:"));
+            mock_label.add_css_class("gekko-subtitle");
+            second_row.append(&mock_label);
 
-        second_row.append(&make_quick_btn(
-            "Instalar yay-bin",
-            AppInput::Install(PackageId::new(GemId::Arch, "aur", "yay-bin")),
-            &sender,
-        ));
-        second_row.append(&make_quick_btn(
-            "Instalar paquete-roto",
-            AppInput::Install(PackageId::new(GemId::Arch, "aur", "paquete-roto")),
-            &sender,
-        ));
-        second_row.append(&make_quick_btn(
-            "Desinstalar neovim",
-            AppInput::Uninstall(PackageId::new(GemId::Arch, "extra", "neovim")),
-            &sender,
-        ));
+            second_row.append(&make_quick_btn(
+                "Instalar yay-bin",
+                AppInput::Install(PackageId::new(GemId::Arch, "aur", "yay-bin")),
+                &sender,
+            ));
+            second_row.append(&make_quick_btn(
+                "Instalar paquete-roto",
+                AppInput::Install(PackageId::new(GemId::Arch, "aur", "paquete-roto")),
+                &sender,
+            ));
+            second_row.append(&make_quick_btn(
+                "Desinstalar neovim",
+                AppInput::Uninstall(PackageId::new(GemId::Arch, "extra", "neovim")),
+                &sender,
+            ));
+        }
 
         toolbar.append(&second_row);
         main_vbox.append(&toolbar);
@@ -332,9 +399,9 @@ impl Component for GekkoApp {
         let table_header = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
         table_header.add_css_class("gekko-table-header");
 
-        let col_pkg = gtk4::Label::new(Some("PAQUETE"));
-        col_pkg.set_hexpand(true);
-        col_pkg.set_halign(gtk4::Align::Start);
+        let col_pkg_label = gtk4::Label::new(Some("PAQUETE"));
+        col_pkg_label.set_hexpand(true);
+        col_pkg_label.set_halign(gtk4::Align::Start);
         let col_gem = gtk4::Label::new(Some("GEM / ORIGEN"));
         col_gem.set_width_chars(16);
         col_gem.set_halign(gtk4::Align::Start);
@@ -348,7 +415,7 @@ impl Component for GekkoApp {
         col_act.set_width_chars(18);
         col_act.set_halign(gtk4::Align::End);
 
-        table_header.append(&col_pkg);
+        table_header.append(&col_pkg_label);
         table_header.append(&col_gem);
         table_header.append(&col_kind);
         table_header.append(&col_ver);
@@ -371,6 +438,14 @@ impl Component for GekkoApp {
             .vexpand(true)
             .child(&list_box)
             .build();
+        {
+            let tx = sender.input_sender().clone();
+            list_scroller.connect_edge_reached(move |_, pos| {
+                if pos == gtk4::PositionType::Bottom {
+                    let _ = tx.send(AppInput::LoadMoreRows);
+                }
+            });
+        }
         left_pane.append(&list_scroller);
         paned.set_start_child(Some(&left_pane));
 
@@ -501,12 +576,15 @@ impl Component for GekkoApp {
         main_vbox.append(&statusbar);
         root.set_child(Some(&main_vbox));
 
-        let model = Self {
+        let mut model = Self {
             backend,
+            is_mock,
             provider,
             state: UiState::new(theme_mode, palette.source_label),
             mutation_running: false,
             log_visible: false,
+            search_seq: 0,
+            visible_limit: PAGE_SIZE,
             list_rev: 1,
             inspector_rev: 1,
             notices_rev: 1,
@@ -514,7 +592,7 @@ impl Component for GekkoApp {
             filters_rev: 1,
         };
 
-        // Carga inicial del catálogo mock.
+        // Carga inicial del catálogo (instalados + actualizaciones).
         model.spawn_refresh(&sender);
 
         let widgets = AppWidgets {
@@ -527,8 +605,11 @@ impl Component for GekkoApp {
             status_updates_btn,
             gem_buttons,
             notices_box,
+            col_pkg_label,
             list_box,
             empty_list_label,
+            load_more_row: None,
+            rendered_rows: 0,
             inspector_header,
             inspector_info_box,
             inspector_history_box,
@@ -557,12 +638,30 @@ impl Component for GekkoApp {
             }
             AppInput::SearchChanged(text) => {
                 self.state.search_text = text;
-                self.spawn_refresh(&sender);
+                self.search_seq += 1;
+                let seq = self.search_seq;
+                let tx = sender.input_sender().clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(SEARCH_DEBOUNCE_MS)).await;
+                    let _ = tx.send(AppInput::RunSearch(seq));
+                });
+            }
+            AppInput::SearchSubmit(text) => {
+                self.state.search_text = text;
+                self.search_seq += 1;
+                let seq = self.search_seq;
+                self.spawn_load_catalog(seq, &sender);
+            }
+            AppInput::RunSearch(seq) => {
+                if seq == self.search_seq {
+                    self.spawn_load_catalog(seq, &sender);
+                }
             }
             AppInput::SetStatusFilter(filter) => {
                 self.filters_rev += 1;
                 if self.state.status_filter != filter {
                     self.state.status_filter = filter;
+                    self.visible_limit = PAGE_SIZE;
                     self.list_rev += 1;
                 }
             }
@@ -570,7 +669,16 @@ impl Component for GekkoApp {
                 self.filters_rev += 1;
                 if self.state.selected_gem != gem {
                     self.state.selected_gem = gem;
-                    self.spawn_refresh(&sender);
+                    self.visible_limit = PAGE_SIZE;
+                    self.search_seq += 1;
+                    let seq = self.search_seq;
+                    self.spawn_load_catalog(seq, &sender);
+                }
+            }
+            AppInput::LoadMoreRows => {
+                let total = self.state.filtered_packages().len();
+                if self.visible_limit < total {
+                    self.visible_limit = (self.visible_limit + PAGE_SIZE).min(total);
                 }
             }
             AppInput::SelectPackage(id) => {
@@ -648,8 +756,12 @@ impl Component for GekkoApp {
                 self.state.clear_logs();
                 self.logs_rev += 1;
             }
-            AppInput::SearchLoaded(result) => {
+            AppInput::SearchLoaded { seq, result } => {
+                if seq != self.search_seq {
+                    return;
+                }
                 self.state.set_search_result(result);
+                self.visible_limit = PAGE_SIZE;
                 self.list_rev += 1;
                 if let Some(id) = self.state.selected_pkg.clone() {
                     self.spawn_load_details(id, &sender);
@@ -661,8 +773,11 @@ impl Component for GekkoApp {
                 self.inspector_rev += 1;
             }
             AppInput::UpdatesLoaded(updates) => {
-                self.state.set_updates(updates);
+                let changed = self.state.set_updates(updates);
                 self.filters_rev += 1;
+                if changed {
+                    self.list_rev += 1;
+                }
             }
             AppInput::DetailsLoaded { id, info, history } => {
                 if self.state.selected_pkg.as_ref() == Some(&id) {
@@ -698,8 +813,9 @@ impl Component for GekkoApp {
 
     fn update_view(&self, widgets: &mut Self::Widgets, sender: ComponentSender<Self>) {
         widgets.subtitle.set_text(&format!(
-            "Tema: {} · Backend simulado (Fase 1)",
-            self.state.theme_source
+            "Tema: {} · {}",
+            self.state.theme_source,
+            self.mode_badge()
         ));
 
         let update_count = self.state.updates.len();
@@ -785,22 +901,50 @@ impl Component for GekkoApp {
             }
         }
 
-        // Tabla de paquetes
+        // Tabla de paquetes (paginada por lotes de PAGE_SIZE para ~1000+ paquetes sin congelar GTK4)
+        let filtered = self.state.filtered_packages();
+        let total = filtered.len();
+        let target = total.min(self.visible_limit);
+
         if widgets.rendered_list_rev != self.list_rev {
             widgets.rendered_list_rev = self.list_rev;
             clear_list_box(&widgets.list_box);
-
-            let filtered = self.state.filtered_packages();
+            widgets.rendered_rows = 0;
+            widgets.load_more_row = None;
             widgets.empty_list_label.set_visible(filtered.is_empty());
+        }
 
-            for pkg in filtered {
-                let row = build_package_row(pkg, self.mutation_running, &sender);
+        if widgets.rendered_rows < target {
+            if let Some(footer) = widgets.load_more_row.take() {
+                widgets.list_box.remove(&footer);
+            }
+            for pkg in &filtered[widgets.rendered_rows..target] {
+                let row = build_package_row(pkg, self.mutation_running, Some(&sender));
                 let is_selected = self.state.selected_pkg.as_ref() == Some(&pkg.id);
                 widgets.list_box.append(&row);
                 if is_selected {
                     widgets.list_box.select_row(Some(&row));
                 }
             }
+            widgets.rendered_rows = target;
+
+            if widgets.rendered_rows < total {
+                let footer = build_load_more_row(widgets.rendered_rows, total, &sender);
+                widgets.list_box.append(&footer);
+                widgets.load_more_row = Some(footer);
+            }
+        }
+
+        if total == 0 {
+            widgets.col_pkg_label.set_text("PAQUETE (0)");
+        } else if widgets.rendered_rows < total {
+            widgets
+                .col_pkg_label
+                .set_text(&format!("PAQUETE ({} / {total})", widgets.rendered_rows));
+        } else {
+            widgets
+                .col_pkg_label
+                .set_text(&format!("PAQUETE ({total})"));
         }
 
         // Ficha de información e historial
@@ -863,10 +1007,11 @@ impl Component for GekkoApp {
     }
 }
 
-fn build_package_row(
+/// Construye una fila de paquete para `gtk4::ListBox` (también reutilizable en `--self-test`).
+pub fn build_package_row(
     pkg: &Package,
     busy: bool,
-    sender: &ComponentSender<GekkoApp>,
+    sender: Option<&ComponentSender<GekkoApp>>,
 ) -> gtk4::ListBoxRow {
     let row = gtk4::ListBoxRow::new();
     let hbox = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
@@ -933,15 +1078,18 @@ fn build_package_row(
         let badge = gtk4::Label::new(Some(&text));
         badge.add_css_class("gekko-badge");
         badge.add_css_class("gekko-badge-update");
+        badge.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         ver_box.append(&badge);
     } else if let Some(installed) = &pkg.installed_version {
         let badge = gtk4::Label::new(Some(installed));
         badge.add_css_class("gekko-badge");
         badge.add_css_class("gekko-badge-installed");
+        badge.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         ver_box.append(&badge);
     } else {
         let avail = gtk4::Label::new(Some(pkg.latest_version.as_deref().unwrap_or("-")));
         avail.add_css_class("gekko-pkg-summary");
+        avail.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         ver_box.append(&avail);
     }
     hbox.append(&ver_box);
@@ -953,9 +1101,9 @@ fn build_package_row(
 
     let info_btn = gtk4::Button::with_label("Info");
     info_btn.add_css_class("gekko-btn");
-    {
+    if let Some(s) = sender {
         let id = pkg.id.clone();
-        let tx = sender.input_sender().clone();
+        let tx = s.input_sender().clone();
         info_btn.connect_clicked(move |_| {
             let _ = tx.send(AppInput::SelectPackage(id.clone()));
         });
@@ -966,31 +1114,37 @@ fn build_package_row(
         let upd_btn = gtk4::Button::with_label("Actualizar");
         upd_btn.add_css_class("gekko-btn-primary");
         upd_btn.set_sensitive(!busy);
-        let id = pkg.id.clone();
-        let tx = sender.input_sender().clone();
-        upd_btn.connect_clicked(move |_| {
-            let _ = tx.send(AppInput::Upgrade(vec![id.clone()]));
-        });
+        if let Some(s) = sender {
+            let id = pkg.id.clone();
+            let tx = s.input_sender().clone();
+            upd_btn.connect_clicked(move |_| {
+                let _ = tx.send(AppInput::Upgrade(vec![id.clone()]));
+            });
+        }
         actions.append(&upd_btn);
     } else if pkg.is_installed() {
         let rm_btn = gtk4::Button::with_label("Desinstalar");
         rm_btn.add_css_class("gekko-btn-danger");
         rm_btn.set_sensitive(!busy);
-        let id = pkg.id.clone();
-        let tx = sender.input_sender().clone();
-        rm_btn.connect_clicked(move |_| {
-            let _ = tx.send(AppInput::Uninstall(id.clone()));
-        });
+        if let Some(s) = sender {
+            let id = pkg.id.clone();
+            let tx = s.input_sender().clone();
+            rm_btn.connect_clicked(move |_| {
+                let _ = tx.send(AppInput::Uninstall(id.clone()));
+            });
+        }
         actions.append(&rm_btn);
     } else {
         let inst_btn = gtk4::Button::with_label("Instalar");
         inst_btn.add_css_class("gekko-btn-primary");
         inst_btn.set_sensitive(!busy);
-        let id = pkg.id.clone();
-        let tx = sender.input_sender().clone();
-        inst_btn.connect_clicked(move |_| {
-            let _ = tx.send(AppInput::Install(id.clone()));
-        });
+        if let Some(s) = sender {
+            let id = pkg.id.clone();
+            let tx = s.input_sender().clone();
+            inst_btn.connect_clicked(move |_| {
+                let _ = tx.send(AppInput::Install(id.clone()));
+            });
+        }
         actions.append(&inst_btn);
     }
 
@@ -998,14 +1152,40 @@ fn build_package_row(
     row.set_child(Some(&hbox));
 
     // Clic sobre la fila abre la ficha de información e historial.
-    let click = gtk4::GestureClick::new();
-    let id = pkg.id.clone();
-    let tx = sender.input_sender().clone();
-    click.connect_pressed(move |_, _, _, _| {
-        let _ = tx.send(AppInput::SelectPackage(id.clone()));
-    });
-    row.add_controller(click);
+    if let Some(s) = sender {
+        let click = gtk4::GestureClick::new();
+        let id = pkg.id.clone();
+        let tx = s.input_sender().clone();
+        click.connect_pressed(move |_, _, _, _| {
+            let _ = tx.send(AppInput::SelectPackage(id.clone()));
+        });
+        row.add_controller(click);
+    }
 
+    row
+}
+
+fn build_load_more_row(
+    shown: usize,
+    total: usize,
+    sender: &ComponentSender<GekkoApp>,
+) -> gtk4::ListBoxRow {
+    let row = gtk4::ListBoxRow::new();
+    row.set_selectable(false);
+    row.set_activatable(false);
+
+    let btn = gtk4::Button::with_label(&format!(
+        "Mostrar más paquetes ({shown} de {total} mostrados)"
+    ));
+    btn.add_css_class("gekko-btn");
+    btn.set_halign(gtk4::Align::Center);
+    btn.set_margin_top(6);
+    btn.set_margin_bottom(6);
+    let tx = sender.input_sender().clone();
+    btn.connect_clicked(move |_| {
+        let _ = tx.send(AppInput::LoadMoreRows);
+    });
+    row.set_child(Some(&btn));
     row
 }
 
@@ -1173,20 +1353,43 @@ fn render_inspector(
 }
 
 fn append_kv(parent: &gtk4::Box, key: &str, value: &str) {
-    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    let k = gtk4::Label::new(Some(key));
-    k.add_css_class("gekko-subtitle");
-    k.set_halign(gtk4::Align::Start);
-    k.set_hexpand(true);
+    let long_value = value.chars().count() > 36;
+    if long_value {
+        let col = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+        let k = gtk4::Label::new(Some(key));
+        k.add_css_class("gekko-subtitle");
+        k.set_halign(gtk4::Align::Start);
 
-    let v = gtk4::Label::new(Some(value));
-    v.add_css_class("gekko-pkg-name");
-    v.set_halign(gtk4::Align::End);
-    v.set_selectable(true);
+        let v = gtk4::Label::new(Some(value));
+        v.add_css_class("gekko-pkg-summary");
+        v.set_halign(gtk4::Align::Start);
+        v.set_wrap(true);
+        v.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+        v.set_xalign(0.0);
+        v.set_selectable(true);
 
-    row.append(&k);
-    row.append(&v);
-    parent.append(&row);
+        col.append(&k);
+        col.append(&v);
+        parent.append(&col);
+    } else {
+        let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        let k = gtk4::Label::new(Some(key));
+        k.add_css_class("gekko-subtitle");
+        k.set_halign(gtk4::Align::Start);
+        k.set_hexpand(true);
+
+        let v = gtk4::Label::new(Some(value));
+        v.add_css_class("gekko-pkg-name");
+        v.set_halign(gtk4::Align::End);
+        v.set_wrap(true);
+        v.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+        v.set_xalign(1.0);
+        v.set_selectable(true);
+
+        row.append(&k);
+        row.append(&v);
+        parent.append(&row);
+    }
 }
 
 fn make_status_chip(
