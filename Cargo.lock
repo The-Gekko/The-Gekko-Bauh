@@ -648,9 +648,8 @@ name = "gekko-ui"
 version = "0.1.0"
 dependencies = [
  "gekko-core",
- "gem-arch",
- "gem-eopkg",
- "gem-flatpak",
+ "gekko-gems",
+ "gekko-helper",
  "gtk4",
  "relm4",
  "tokio",

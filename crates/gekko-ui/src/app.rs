@@ -1,4 +1,4 @@
-//! Ventana principal de `gekko-bauh` (GTK4 + relm4, con `gem-arch` real o `--mock`).
+//! Ventana principal de `gekko-bauh` (GTK4 + relm4, con `gekko-gems` real o `--mock`).
 
 use crate::confirm::show_confirm_dialog;
 use crate::state::{
@@ -755,10 +755,7 @@ impl Component for GekkoApp {
                 let backend = self.backend.clone();
                 let tx = sender.input_sender().clone();
                 tokio::spawn(async move {
-                    let unsupported = match backend.install(id).await {
-                        Err(Error::Unsupported(reason)) => Some(reason),
-                        _ => None,
-                    };
+                    let unsupported = finish_mutation(backend.install(id).await).await;
                     let _ = tx.send(AppInput::MutationDone(unsupported));
                 });
             }
@@ -772,10 +769,7 @@ impl Component for GekkoApp {
                 let backend = self.backend.clone();
                 let tx = sender.input_sender().clone();
                 tokio::spawn(async move {
-                    let unsupported = match backend.uninstall(id).await {
-                        Err(Error::Unsupported(reason)) => Some(reason),
-                        _ => None,
-                    };
+                    let unsupported = finish_mutation(backend.uninstall(id).await).await;
                     let _ = tx.send(AppInput::MutationDone(unsupported));
                 });
             }
@@ -789,10 +783,7 @@ impl Component for GekkoApp {
                 let backend = self.backend.clone();
                 let tx = sender.input_sender().clone();
                 tokio::spawn(async move {
-                    let unsupported = match backend.upgrade(ids).await {
-                        Err(Error::Unsupported(reason)) => Some(reason),
-                        _ => None,
-                    };
+                    let unsupported = finish_mutation(backend.upgrade(ids).await).await;
                     let _ = tx.send(AppInput::MutationDone(unsupported));
                 });
             }
@@ -813,10 +804,7 @@ impl Component for GekkoApp {
                 let backend = self.backend.clone();
                 let tx = sender.input_sender().clone();
                 tokio::spawn(async move {
-                    let unsupported = match backend.downgrade(id, version).await {
-                        Err(Error::Unsupported(reason)) => Some(reason),
-                        _ => None,
-                    };
+                    let unsupported = finish_mutation(backend.downgrade(id, version).await).await;
                     let _ = tx.send(AppInput::MutationDone(unsupported));
                 });
             }
@@ -1765,5 +1753,18 @@ fn clear_box(container: &gtk4::Box) {
 fn clear_list_box(list: &gtk4::ListBox) {
     while let Some(child) = list.first_child() {
         list.remove(&child);
+    }
+}
+
+/// Si una transacción (`install`, `uninstall`, `upgrade`, `downgrade`) termina bien,
+/// pide a la bandeja que vuelva a revisar actualizaciones (ignora `Ok(false)` o ausencia de bandeja).
+async fn finish_mutation(result: Result<(), Error>) -> Option<String> {
+    match result {
+        Ok(()) => {
+            let _ = gekko_helper::tray::request_recheck().await;
+            None
+        }
+        Err(Error::Unsupported(reason)) => Some(reason),
+        Err(_) => None,
     }
 }

@@ -12,9 +12,8 @@ path = "src/main.rs"
 
 [dependencies]
 gekko-core.workspace = true
-gem-arch.workspace = true
-gem-flatpak.workspace = true
-gem-eopkg.workspace = true
+gekko-gems.workspace = true
+gekko-helper.workspace = true
 tokio.workspace = true
 relm4 = "0.11"
 gtk4 = { version = "0.11", features = ["v4_14"] }

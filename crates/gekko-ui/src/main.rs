@@ -1,4 +1,4 @@
-//! Punto de entrada del binario `gekko-bauh` (usa `gem-arch` real por defecto, o `--mock`).
+//! Punto de entrada del binario `gekko-bauh` (usa `gekko-gems` real por defecto, o `--mock`).
 
 mod app;
 mod confirm;
@@ -7,18 +7,17 @@ mod theme;
 
 use app::{AppInit, GekkoApp, PAGE_SIZE, build_package_row};
 use gekko_core::{
-    Backend, ConfirmOption, ConfirmRequest, Error, Event, Gem, GemId, MessageLevel, PackageId,
-    Query, RequestId, TaskId,
+    Backend, ConfirmOption, ConfirmRequest, Error, Event, GemId, MessageLevel, PackageId, Query,
+    RequestId, TaskId,
 };
 use relm4::RelmApp;
 use state::{
-    ConfirmOptionKind, UiState, build_confirm_response, classify_confirm_option,
+    ConfirmOptionKind, UiState, build_confirm_response, classify_confirm_option, is_aur_package,
     is_pkgbuild_review, origin_badge_text, supports_package_history,
 };
 use std::cell::RefCell;
 use std::process::ExitCode;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 use theme::{ThemeMode, build_css, resolve_palette};
 
@@ -40,7 +39,7 @@ fn main() -> ExitCode {
     let backend = if is_mock {
         Backend::mock()
     } else {
-        match rt.block_on(build_real_backend()) {
+        match rt.block_on(gekko_gems::backend()) {
             Ok(backend) => backend,
             Err(err) => {
                 eprintln!("error al iniciar los gestores reales: {err}");
@@ -54,36 +53,7 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Construye el backend real con `ArchGem` y `FlatpakGem` (solo si `can_work()` devuelve `Ok`).
-async fn build_real_backend() -> gekko_core::Result<Backend> {
-    let mut gems: Vec<Arc<dyn Gem>> = Vec::new();
-    let mut first_error = None;
-
-    match gem_arch::ArchGem::new() {
-        Ok(arch) => gems.push(Arc::new(arch)),
-        Err(err) => first_error = Some(err),
-    }
-
-    let flatpak = gem_flatpak::FlatpakGem::new();
-    if flatpak.can_work().await.is_ok() {
-        gems.push(Arc::new(flatpak));
-    }
-
-    let eopkg = gem_eopkg::EopkgGem::new();
-    if eopkg.can_work().await.is_ok() {
-        gems.push(Arc::new(eopkg));
-    }
-
-    if gems.is_empty()
-        && let Some(err) = first_error
-    {
-        return Err(err);
-    }
-
-    Ok(Backend::new(gems))
-}
-
-/// Comprueba carga de CSS en GTK4 real, los flujos del mock y (salvo `--mock`) el backend real `gem-arch`.
+/// Comprueba carga de CSS en GTK4 real, los flujos del mock y (salvo `--mock`) el backend real `gekko-gems`.
 fn run_self_test(rt: &tokio::runtime::Runtime, mock_only: bool) -> ExitCode {
     if let Err(err) = gtk4::init() {
         eprintln!("No se pudo inicializar GTK4: {err}");
@@ -126,14 +96,14 @@ fn run_self_test(rt: &tokio::runtime::Runtime, mock_only: bool) -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    // 3. Verificar backend real `gem-arch`.
+    // 3. Verificar backend real `gekko-gems`.
     match verify_real_arch(rt) {
         Ok(()) => {
-            println!("Self-test completo: CSS GTK4, mock y backend real gem-arch verificados.");
+            println!("Self-test completo: CSS GTK4, mock y backend real gekko-gems verificados.");
             ExitCode::SUCCESS
         }
         Err(err) => {
-            eprintln!("Self-test real (gem-arch) falló: {err}");
+            eprintln!("Self-test real (gekko-gems) falló: {err}");
             ExitCode::FAILURE
         }
     }
@@ -290,7 +260,7 @@ async fn verify_mock_flows() -> gekko_core::Result<()> {
 }
 
 fn verify_real_arch(rt: &tokio::runtime::Runtime) -> gekko_core::Result<()> {
-    let backend = rt.block_on(build_real_backend())?;
+    let backend = rt.block_on(gekko_gems::backend())?;
     let active_gems = backend.gem_ids();
     println!("[REAL OK] gems activas: {:?}", active_gems);
 
@@ -346,12 +316,9 @@ fn verify_real_arch(rt: &tokio::runtime::Runtime) -> gekko_core::Result<()> {
         .collect();
     let repo_count = all_found
         .iter()
-        .filter(|p| p.id.origin != gem_arch::ORIGIN_AUR && p.id.origin != gem_arch::ORIGIN_LOCAL)
+        .filter(|p| !is_aur_package(p) && p.id.origin != "local")
         .count();
-    let aur_count = all_found
-        .iter()
-        .filter(|p| p.id.origin == gem_arch::ORIGIN_AUR)
-        .count();
+    let aur_count = all_found.iter().filter(|p| is_aur_package(p)).count();
     println!(
         "[REAL OK] search(\"firefox\") -> {} instalados + {} disponibles en {} ms (repos: {}, AUR: {})",
         search_res.installed.len(),
