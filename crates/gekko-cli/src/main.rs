@@ -5,7 +5,7 @@ use gekko_core::{Backend, Event, PackageId, Query};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-const USAGE: &str = "uso: gekko-bauh-cli [--mock] <search TEXTO | installed | updates | install [ORIGEN/]NOMBRE | remove NOMBRE | upgrade [NOMBRE...]>";
+const USAGE: &str = "uso: gekko-bauh-cli [--mock] <search TEXTO | installed | updates | install [ORIGEN/]NOMBRE | remove NOMBRE | upgrade [NOMBRE...] | history NOMBRE | downgrade NOMBRE VERSION>";
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -73,6 +73,23 @@ async fn main() -> ExitCode {
                 }
             }
             Err(err) => Err(err),
+        },
+        [cmd, name] if cmd == "history" => match find(&backend, name).await {
+            Some(id) => backend.history(&id).await.map(|entries| {
+                for entry in entries {
+                    let mark = if entry.is_current { "*" } else { " " };
+                    out(format_args!(
+                        "{mark} {}  {}",
+                        entry.version,
+                        entry.date.as_deref().unwrap_or("-")
+                    ));
+                }
+            }),
+            None => not_found(name),
+        },
+        [cmd, name, version] if cmd == "downgrade" => match find(&backend, name).await {
+            Some(id) => backend.downgrade(id, version.clone()).await,
+            None => not_found(name),
         },
         [cmd] if cmd == "updates" => backend.updates().await.map(|ups| {
             ups.iter().for_each(|u| {

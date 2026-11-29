@@ -69,6 +69,18 @@ impl TaskContext {
         }
     }
 
+    /// Contexto suelto, sin `Backend`: los eventos se descartan y `confirm` devuelve
+    /// `Error::Cancelled`. Sirve para pruebas y herramientas que llaman a una gem directamente.
+    pub fn detached() -> Self {
+        let (events, _) = broadcast::channel(1);
+        Self::new(
+            TaskId(next_id()),
+            events,
+            Pending::default(),
+            CancelFlag::default(),
+        )
+    }
+
     pub fn task(&self) -> TaskId {
         self.task
     }

@@ -1,9 +1,10 @@
 //! Gem de Arch Linux: repositorios de pacman (vía libalpm) y AUR (vía su API RPC).
 //!
-//! Fase 1: solo lectura. Instalar, desinstalar y actualizar llegan en la fase 2 con el helper root.
+//! Las lecturas usan libalpm como usuario; los cambios en el sistema pasan por el helper root (`helper_client`).
 
 mod aur;
 mod db;
+mod downgrade;
 mod helper_client;
 mod history;
 mod ignored;
@@ -501,10 +502,6 @@ fn is_foreign(id: &PackageId) -> bool {
     id.origin == ORIGIN_AUR || id.origin == ORIGIN_LOCAL
 }
 
-fn not_in_phase_1(action: &str) -> Error {
-    Error::Other(format!("{action} paquetes de Arch llega en la fase 2"))
-}
-
 #[async_trait]
 impl Gem for ArchGem {
     fn id(&self) -> GemId {
@@ -828,8 +825,88 @@ impl Gem for ArchGem {
             .map_err(|err| Error::Other(format!("{}: {err}", self.ignored_file.display())))
     }
 
-    async fn downgrade(&self, _id: &PackageId, _version: &str, _ctx: &TaskContext) -> Result<()> {
-        Err(not_in_phase_1("Volver a una versión anterior de"))
+    async fn downgrade(&self, id: &PackageId, version: &str, ctx: &TaskContext) -> Result<()> {
+        let name = id.name.clone();
+        let installed = self
+            .blocking(move |conf| Ok(db::local_versions(&db::system_handle(&conf)?).remove(&name)))
+            .await?
+            .ok_or_else(|| Error::Other(format!("{} no está instalado", id.name)))?;
+        if installed == version {
+            return Err(Error::Other(format!("{} ya está en {version}", id.name)));
+        }
+
+        ctx.status(format!("Buscando {} {version}", id.name));
+        let mut dirs: Vec<PathBuf> = self.conf.cache_dir.iter().map(PathBuf::from).collect();
+        dirs.push(aur::build::aur_root().join(&id.name));
+        // Lo bajado antes del Arch Linux Archive (con su .sig al lado): un reintento no lo vuelve a descargar.
+        dirs.push(downgrade::download_dir());
+        let cached = downgrade::find_cached(&dirs, &id.name, version);
+        let from_archive = cached.is_none() && downgrade::is_official_repo(&id.origin);
+        if cached.is_none() && !from_archive {
+            return Err(Error::Unsupported(format!(
+                "{} {version} no está en la caché, y el Arch Linux Archive solo tiene los repositorios oficiales ({} es de {})",
+                id.name, id.name, id.origin
+            )));
+        }
+
+        let answer = ctx
+            .confirm(
+                format!("Volver a {} {version}", id.name),
+                format!(
+                    "{} pasará de {installed} a {version}, {}.",
+                    id.name,
+                    if from_archive {
+                        "descargado del Arch Linux Archive con su firma"
+                    } else {
+                        "desde la caché local"
+                    }
+                ),
+                vec![ConfirmOption {
+                    selected: true,
+                    description: Some(
+                        "Si no, la próxima actualización lo volverá a subir de versión".into(),
+                    ),
+                    ..ConfirmOption::new(
+                        "ignore",
+                        format!("No ofrecer actualizaciones de {}", id.name),
+                    )
+                }],
+                true,
+            )
+            .await?;
+        if !answer.accepted {
+            return Err(Error::Cancelled);
+        }
+
+        let file = match cached {
+            Some(file) => file,
+            None => {
+                ctx.status(format!("Descargando {} {version}", id.name));
+                let arch = self
+                    .conf
+                    .architecture
+                    .first()
+                    .filter(|a| a.as_str() != "auto")
+                    .cloned()
+                    .unwrap_or_else(|| std::env::consts::ARCH.to_string());
+                downgrade::download(&id.name, version, &arch, &downgrade::download_dir(), ctx)
+                    .await?
+            }
+        };
+        let paths = vec![file.to_string_lossy().into_owned()];
+        helper_client::run(
+            Call::InstallFiles {
+                paths: &paths,
+                as_deps: false,
+            },
+            ctx,
+        )
+        .await?;
+
+        if answer.selected.iter().any(|o| o == "ignore") {
+            self.set_ignore_updates(id, true).await?;
+        }
+        Ok(())
     }
 
     async fn history(&self, id: &PackageId) -> Result<Vec<HistoryEntry>> {
