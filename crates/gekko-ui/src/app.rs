@@ -3,7 +3,7 @@
 use crate::confirm::show_confirm_dialog;
 use crate::state::{
     StatusFilter, UiState, format_flatpak_origin, format_size, is_aur_package, kind_label,
-    origin_badge_text, short_technical_id, translate_info_key,
+    origin_badge_text, short_technical_id, supports_package_history, translate_info_key,
 };
 use crate::theme::{ThemeMode, apply_theme, attach_provider};
 use gekko_core::{
@@ -106,7 +106,10 @@ pub struct AppWidgets {
     load_more_row: Option<gtk4::ListBoxRow>,
     rendered_rows: usize,
     inspector_header: gtk4::Box,
+    inspector_stack: gtk4::Stack,
+    inspector_switcher: gtk4::StackSwitcher,
     inspector_info_box: gtk4::Box,
+    inspector_history_scroller: gtk4::ScrolledWindow,
     inspector_history_box: gtk4::Box,
     spinner: gtk4::Spinner,
     status_label: gtk4::Label,
@@ -189,7 +192,11 @@ impl GekkoApp {
         let tx = sender.input_sender().clone();
         tokio::spawn(async move {
             let info = backend.info(&id).await.ok();
-            let history = backend.history(&id).await.unwrap_or_default();
+            let history = if supports_package_history(id.gem) {
+                backend.history(&id).await.unwrap_or_default()
+            } else {
+                Vec::new()
+            };
             let _ = tx.send(AppInput::DetailsLoaded { id, info, history });
         });
     }
@@ -655,7 +662,10 @@ impl Component for GekkoApp {
             load_more_row: None,
             rendered_rows: 0,
             inspector_header,
+            inspector_stack: stack,
+            inspector_switcher: switcher,
             inspector_info_box,
+            inspector_history_scroller: history_scroller,
             inspector_history_box,
             spinner,
             status_label,
@@ -1399,6 +1409,8 @@ fn render_inspector(
     clear_box(&widgets.inspector_history_box);
 
     let Some(pkg) = pkg else {
+        widgets.inspector_history_scroller.set_visible(true);
+        widgets.inspector_switcher.set_visible(true);
         let placeholder = gtk4::Label::new(Some(
             "Selecciona un paquete de la tabla para ver su información e historial.",
         ));
@@ -1408,6 +1420,13 @@ fn render_inspector(
         widgets.inspector_info_box.append(&placeholder);
         return;
     };
+
+    let show_history = supports_package_history(pkg.id.gem);
+    widgets.inspector_history_scroller.set_visible(show_history);
+    widgets.inspector_switcher.set_visible(show_history);
+    if !show_history {
+        widgets.inspector_stack.set_visible_child_name("info");
+    }
 
     // Cabecera de la ficha
     let title = gtk4::Label::new(Some(&pkg.display_name));
@@ -1533,11 +1552,14 @@ fn render_inspector(
         meta_card.add_css_class("gekko-card");
 
         append_kv(&meta_card, "Tipo", kind_label(pkg.kind));
-        append_kv(
-            &meta_card,
-            "Tamaño instalado",
-            &format_size(pkg.installed_size),
-        );
+        let has_field_size = info.fields.iter().any(|f| f.key == "info.installed_size");
+        if pkg.installed_size.is_some() || !has_field_size {
+            append_kv(
+                &meta_card,
+                "Tamaño instalado",
+                &format_size(pkg.installed_size),
+            );
+        }
         if let Some(license) = &info.license {
             append_kv(&meta_card, "Licencia", license);
         }

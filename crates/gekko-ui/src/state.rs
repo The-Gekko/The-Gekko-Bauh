@@ -435,8 +435,17 @@ pub fn translate_info_key(key: &str) -> &str {
         "info.ref" => "Referencia",
         "info.commit" => "Commit",
         "info.eol" => "Fin de soporte",
+        "info.component" => "Componente",
+        "info.installed_size" => "Tamaño instalado",
+        "info.distribution" => "Distribución",
         other => other,
     }
+}
+
+/// Indica si esta gem ofrece historial de versiones por paquete.
+/// `eopkg` no guarda historial por paquete (`eopkg hs` es solo por transacción).
+pub fn supports_package_history(gem: GemId) -> bool {
+    !matches!(gem, GemId::Eopkg)
 }
 
 /// Indica si el paquete proviene directamente del AUR (`GemId::Arch` con `origin == "aur"`).
@@ -471,7 +480,7 @@ pub fn format_flatpak_origin(origin: &str) -> String {
 }
 
 /// Texto claro del badge de origen para diferenciar repositorios precompilados (incluido
-/// `chaotic-aur`), paquetes del AUR (`origin == "aur"`) y remotos Flatpak (`Flathub · sistema`).
+/// `chaotic-aur`), paquetes del AUR (`origin == "aur"`), Flatpak (`Flathub · sistema`) y Solus.
 pub fn origin_badge_text(id: &PackageId) -> String {
     match id.gem {
         GemId::Arch => match id.origin.as_str() {
@@ -480,6 +489,13 @@ pub fn origin_badge_text(id: &PackageId) -> String {
             repo => format!("repo: {repo}"),
         },
         GemId::Flatpak => format_flatpak_origin(&id.origin),
+        GemId::Eopkg => {
+            if id.origin.eq_ignore_ascii_case("solus") {
+                "Solus".into()
+            } else {
+                id.origin.clone()
+            }
+        }
         _ => id.origin.clone(),
     }
 }
@@ -1204,5 +1220,20 @@ mod tests {
             short_technical_id(&pkg_partial).as_deref(),
             Some("org.mozilla.firefox")
         );
+    }
+
+    #[test]
+    fn eopkg_origin_and_history_visibility() {
+        let id = PackageId::new(GemId::Eopkg, "solus", "firefox");
+        assert_eq!(origin_badge_text(&id), "Solus");
+        assert!(!supports_package_history(GemId::Eopkg));
+        assert!(supports_package_history(GemId::Arch));
+        assert!(supports_package_history(GemId::Flatpak));
+        assert_eq!(translate_info_key("info.component"), "Componente");
+        assert_eq!(
+            translate_info_key("info.installed_size"),
+            "Tamaño instalado"
+        );
+        assert_eq!(translate_info_key("info.distribution"), "Distribución");
     }
 }

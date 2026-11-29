@@ -13,7 +13,7 @@ use gekko_core::{
 use relm4::RelmApp;
 use state::{
     ConfirmOptionKind, UiState, build_confirm_response, classify_confirm_option,
-    is_pkgbuild_review, origin_badge_text,
+    is_pkgbuild_review, origin_badge_text, supports_package_history,
 };
 use std::cell::RefCell;
 use std::process::ExitCode;
@@ -67,6 +67,11 @@ async fn build_real_backend() -> gekko_core::Result<Backend> {
     let flatpak = gem_flatpak::FlatpakGem::new();
     if flatpak.can_work().await.is_ok() {
         gems.push(Arc::new(flatpak));
+    }
+
+    let eopkg = gem_eopkg::EopkgGem::new();
+    if eopkg.can_work().await.is_ok() {
+        gems.push(Arc::new(eopkg));
     }
 
     if gems.is_empty()
@@ -272,8 +277,13 @@ async fn verify_mock_flows() -> gekko_core::Result<()> {
         origin_badge_text(&PackageId::new(GemId::Arch, "aur", "pfetch")),
         "AUR"
     );
+    assert_eq!(
+        origin_badge_text(&PackageId::new(GemId::Eopkg, "solus", "firefox")),
+        "Solus"
+    );
+    assert!(!supports_package_history(GemId::Eopkg));
     println!(
-        "[AUR UI OK] clasificación repo:/aur:/remove:, badges repo vs AUR y visor PKGBUILD verificados"
+        "[AUR UI OK] clasificación repo:/aur:/remove:, badges repo/AUR/Solus y visor PKGBUILD verificados"
     );
 
     Ok(())

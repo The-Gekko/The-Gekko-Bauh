@@ -527,6 +527,7 @@ version = "0.1.0"
 dependencies = [
  "gekko-core",
  "gem-arch",
+ "gem-eopkg",
  "gem-flatpak",
  "gtk4",
  "relm4",
