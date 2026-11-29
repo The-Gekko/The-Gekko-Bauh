@@ -5,7 +5,7 @@ use gekko_core::{Backend, Event, PackageId, Query};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-const USAGE: &str = "uso: gekko-bauh-cli [--mock] <search TEXTO | installed | updates | install NOMBRE | remove NOMBRE | upgrade [NOMBRE...]>";
+const USAGE: &str = "uso: gekko-bauh-cli [--mock] <search TEXTO | installed | updates | install [ORIGEN/]NOMBRE | remove NOMBRE | upgrade [NOMBRE...]>";
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -112,14 +112,19 @@ fn out(line: std::fmt::Arguments<'_>) {
 }
 
 /// Busca un paquete por nombre exacto: primero lo instalado, luego los repos y el AUR.
-async fn find(backend: &Backend, name: &str) -> Option<PackageId> {
+/// Con `origen/nombre` (`aur/pfetch`, `extra/firefox`) se elige de dónde, como en pacman.
+async fn find(backend: &Backend, target: &str) -> Option<PackageId> {
+    let (origin, name) = match target.split_once('/') {
+        Some((origin, name)) => (Some(origin), name),
+        None => (None, target),
+    };
     let result = backend.search(Query::new(name)).await.ok()?;
     result
         .installed
         .into_iter()
         .chain(result.available)
         .map(|p| p.id)
-        .find(|id| id.name == name)
+        .find(|id| id.name == name && origin.is_none_or(|o| id.origin == o))
 }
 
 fn not_found(name: &str) -> gekko_core::Result<()> {
