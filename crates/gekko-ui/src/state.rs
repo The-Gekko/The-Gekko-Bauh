@@ -36,6 +36,19 @@ pub struct Notice {
     pub body: String,
 }
 
+/// Máximo de líneas retenidas en memoria para compilaciones largas (`makepkg`).
+const MAX_LOG_LINES: usize = 2000;
+const LOG_TRIM_CHUNK: usize = 500;
+
+/// Clasificación visual de una opción dentro de `Event::Confirm`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfirmOptionKind {
+    Standard,
+    RepoDep,
+    AurBuild,
+    Remove,
+}
+
 /// Estado completo de la pantalla principal de `gekko-bauh`.
 #[derive(Debug, Clone)]
 pub struct UiState {
@@ -52,6 +65,7 @@ pub struct UiState {
     pub substatus_text: String,
     pub progress: Option<u8>,
     pub logs: Vec<String>,
+    pub log_generation: u64,
     pub notices: Vec<Notice>,
     next_notice_id: u64,
     pub theme_mode: ThemeMode,
@@ -74,6 +88,7 @@ impl UiState {
             substatus_text: String::new(),
             progress: None,
             logs: Vec::new(),
+            log_generation: 1,
             notices: Vec::new(),
             next_notice_id: 1,
             theme_mode,
@@ -163,6 +178,15 @@ impl UiState {
         self.active_tasks.last().map(|(id, _)| *id)
     }
 
+    pub fn push_log(&mut self, line: impl Into<String>) {
+        self.logs.push(line.into());
+        if self.logs.len() > MAX_LOG_LINES {
+            let trim = LOG_TRIM_CHUNK.min(self.logs.len());
+            self.logs.drain(0..trim);
+            self.log_generation += 1;
+        }
+    }
+
     pub fn push_notice(
         &mut self,
         level: MessageLevel,
@@ -176,7 +200,7 @@ impl UiState {
             MessageLevel::Warning => "AVISO",
             MessageLevel::Error => "ERROR",
         };
-        self.logs.push(format!("[{prefix}] {title}: {body}"));
+        self.push_log(format!("[{prefix}] {title}: {body}"));
         let id = self.next_notice_id;
         self.next_notice_id += 1;
         self.notices.push(Notice {
@@ -198,6 +222,7 @@ impl UiState {
 
     pub fn clear_logs(&mut self) {
         self.logs.clear();
+        self.log_generation += 1;
     }
 
     /// Aplica un evento emitido por `Backend::subscribe()` sobre el estado de la interfaz.
@@ -209,7 +234,7 @@ impl UiState {
                 self.status_text = title.clone();
                 self.substatus_text.clear();
                 self.progress = None;
-                self.logs.push(format!("▶ {title}"));
+                self.push_log(format!("▶ {title}"));
             }
             Event::Status { text, .. } => {
                 self.status_text = text.clone();
@@ -221,7 +246,7 @@ impl UiState {
                 self.progress = *percent;
             }
             Event::Log { line, .. } => {
-                self.logs.push(line.clone());
+                self.push_log(line.clone());
             }
             Event::Message {
                 level, title, body, ..
@@ -230,8 +255,7 @@ impl UiState {
             }
             Event::Confirm(req) => {
                 self.status_text = format!("Esperando confirmación: {}", req.title);
-                self.logs
-                    .push(format!("? Confirmación solicitada: {}", req.title));
+                self.push_log(format!("? Confirmación solicitada: {}", req.title));
             }
             Event::TaskFinished { task, success } => {
                 self.active_tasks.retain(|(id, _)| id != task);
@@ -248,23 +272,40 @@ impl UiState {
                     self.status_text = title.clone();
                 }
                 if *success {
-                    self.logs.push("✓ Tarea finalizada con éxito".into());
+                    self.push_log("✓ Tarea finalizada con éxito");
                 } else {
-                    self.logs
-                        .push("✗ Tarea finalizada sin éxito (error o cancelación)".into());
+                    self.push_log("✗ Tarea finalizada sin éxito (error o cancelación)");
                 }
             }
         }
     }
 }
 
-/// Indica si una `ConfirmOption` representa un paquete que se va a eliminar
-/// (`remove:<nombre>` en `gem-arch`, o `detail` `"eliminar"` / `"se quitará"`).
-pub fn is_removal_option(opt: &ConfirmOption) -> bool {
-    opt.id.starts_with("remove:")
+/// Clasifica una `ConfirmOption` según las convenciones de `gem-arch` y el mock:
+/// `remove:<nombre>`, `repo:<nombre>`, `aur:<base>` o estándar.
+pub fn classify_confirm_option(opt: &ConfirmOption) -> ConfirmOptionKind {
+    if opt.id.starts_with("remove:")
         || opt.detail.as_deref().is_some_and(|d| {
             d.eq_ignore_ascii_case("eliminar") || d.eq_ignore_ascii_case("se quitará")
         })
+    {
+        ConfirmOptionKind::Remove
+    } else if opt.id.starts_with("aur:") {
+        ConfirmOptionKind::AurBuild
+    } else if opt.id.starts_with("repo:") {
+        ConfirmOptionKind::RepoDep
+    } else {
+        ConfirmOptionKind::Standard
+    }
+}
+
+/// Indica si un `ConfirmRequest` sin opciones debe abrirse como visor de código / PKGBUILD
+/// con scroll y fuente monoespaciada.
+pub fn is_pkgbuild_review(req: &ConfirmRequest) -> bool {
+    req.options.is_empty()
+        && (req.title.to_ascii_lowercase().contains("pkgbuild")
+            || req.body.lines().count() > 6
+            || req.body.len() > 240)
 }
 
 /// Construye la `ConfirmResponse` garantizando que las opciones bloqueadas (`locked`)
@@ -734,8 +775,14 @@ mod tests {
             ..ConfirmOption::new("remove:python-legacy", "python-legacy")
         };
 
-        assert!(!is_removal_option(&opt_firefox));
-        assert!(is_removal_option(&opt_remove));
+        assert_ne!(
+            classify_confirm_option(&opt_firefox),
+            ConfirmOptionKind::Remove
+        );
+        assert_eq!(
+            classify_confirm_option(&opt_remove),
+            ConfirmOptionKind::Remove
+        );
 
         let req = ConfirmRequest {
             id: RequestId(1),
@@ -754,5 +801,133 @@ mod tests {
         assert!(resp.selected.contains(&"firefox".into()));
         assert!(!resp.selected.contains(&"mesa".into()));
         assert!(resp.selected.contains(&"remove:python-legacy".into()));
+    }
+
+    #[test]
+    fn classifies_aur_repo_and_removal_confirm_options() {
+        let repo_opt = ConfirmOption::new("repo:go", "go");
+        let aur_opt = ConfirmOption::new("aur:yay", "yay");
+        let remove_opt = ConfirmOption::new("remove:old-pkg", "old-pkg");
+        let std_opt = ConfirmOption::new("firefox", "Firefox");
+
+        assert_eq!(
+            classify_confirm_option(&repo_opt),
+            ConfirmOptionKind::RepoDep
+        );
+        assert_eq!(
+            classify_confirm_option(&aur_opt),
+            ConfirmOptionKind::AurBuild
+        );
+        assert_eq!(
+            classify_confirm_option(&remove_opt),
+            ConfirmOptionKind::Remove
+        );
+        assert_eq!(
+            classify_confirm_option(&std_opt),
+            ConfirmOptionKind::Standard
+        );
+    }
+
+    #[test]
+    fn detects_pkgbuild_review_confirm_requests() {
+        use gekko_core::RequestId;
+
+        let simple = ConfirmRequest {
+            id: RequestId(1),
+            task: TaskId(1),
+            title: "Desinstalar".into(),
+            body: "¿Seguro que quieres desinstalar Neovim?".into(),
+            options: Vec::new(),
+            multiple: false,
+            accept_label: None,
+            cancel_label: None,
+        };
+        assert!(!is_pkgbuild_review(&simple));
+
+        let pkgbuild_body = (1..=120)
+            .map(|i| format!("# línea {i} del PKGBUILD\npkgname=yay"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let pkgbuild_req = ConfirmRequest {
+            id: RequestId(2),
+            task: TaskId(1),
+            title: "Revisa el PKGBUILD de yay".into(),
+            body: pkgbuild_body,
+            options: Vec::new(),
+            multiple: false,
+            accept_label: None,
+            cancel_label: None,
+        };
+        assert!(is_pkgbuild_review(&pkgbuild_req));
+    }
+
+    #[test]
+    fn sequential_aur_confirms_and_indeterminate_makepkg_logs() {
+        use gekko_core::RequestId;
+
+        let mut state = UiState::new(ThemeMode::Matugen, "test".into());
+        let task = TaskId(42);
+        state.apply_event(&Event::TaskStarted {
+            task,
+            title: "Instalando yay".into(),
+        });
+        assert_eq!(state.current_task_id(), Some(task));
+
+        // 1. Herramientas faltantes -> 2. Resumen AUR -> 3. Revisión PKGBUILD
+        for (req_id, title, body, opts) in [
+            (
+                RequestId(1),
+                "Faltan herramientas para compilar",
+                "Instalar base-devel y git",
+                vec![ConfirmOption::new("repo:base-devel", "base-devel")],
+            ),
+            (
+                RequestId(2),
+                "Instalar desde el AUR",
+                "Resumen AUR",
+                vec![
+                    ConfirmOption::new("repo:go", "go"),
+                    ConfirmOption::new("aur:yay", "yay"),
+                ],
+            ),
+            (
+                RequestId(3),
+                "Revisa el PKGBUILD de yay",
+                "pkgname=yay\npkgver=12.4.2\nbuild() { make; }\n",
+                Vec::new(),
+            ),
+        ] {
+            let req = ConfirmRequest {
+                id: req_id,
+                task,
+                title: title.into(),
+                body: body.into(),
+                options: opts,
+                multiple: true,
+                accept_label: None,
+                cancel_label: None,
+            };
+            state.apply_event(&Event::Confirm(req));
+        }
+
+        // Compilación con progreso indeterminado y muchas líneas de makepkg
+        state.apply_event(&Event::Status {
+            task,
+            text: "Compilando yay".into(),
+        });
+        state.apply_event(&Event::Progress {
+            task,
+            percent: None,
+        });
+        let initial_gen = state.log_generation;
+        for i in 0..2100 {
+            state.apply_event(&Event::Log {
+                task,
+                line: format!("makepkg línea {i}"),
+            });
+        }
+        assert!(state.progress.is_none());
+        assert!(state.logs.len() <= MAX_LOG_LINES);
+        assert!(state.log_generation > initial_gen);
     }
 }

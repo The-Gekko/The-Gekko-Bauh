@@ -6,9 +6,14 @@ mod state;
 mod theme;
 
 use app::{AppInit, GekkoApp, PAGE_SIZE, build_package_row};
-use gekko_core::{Backend, Error, Event, GemId, MessageLevel, PackageId, Query};
+use gekko_core::{
+    Backend, ConfirmOption, ConfirmRequest, Error, Event, GemId, MessageLevel, PackageId, Query,
+    RequestId, TaskId,
+};
 use relm4::RelmApp;
-use state::{UiState, build_confirm_response};
+use state::{
+    ConfirmOptionKind, UiState, build_confirm_response, classify_confirm_option, is_pkgbuild_review,
+};
 use std::cell::RefCell;
 use std::process::ExitCode;
 use std::rc::Rc;
@@ -206,6 +211,35 @@ async fn verify_mock_flows() -> gekko_core::Result<()> {
     let cancel_st = watcher.await.expect("watcher");
     assert!(cancel_st.notices.is_empty());
     println!("[MOCK OK] cancel(gimp) -> cancelado limpio sin aviso de error");
+
+    // Verificar clasificación de diálogos AUR (repo:<n>, aur:<base>, remove:<n> y PKGBUILD)
+    assert_eq!(
+        classify_confirm_option(&ConfirmOption::new("repo:go", "go")),
+        ConfirmOptionKind::RepoDep
+    );
+    assert_eq!(
+        classify_confirm_option(&ConfirmOption::new("aur:yay", "yay")),
+        ConfirmOptionKind::AurBuild
+    );
+    assert_eq!(
+        classify_confirm_option(&ConfirmOption::new("remove:legacy", "legacy")),
+        ConfirmOptionKind::Remove
+    );
+    let pkgbuild_req = ConfirmRequest {
+        id: RequestId(99),
+        task: TaskId(99),
+        title: "Revisa el PKGBUILD de yay".into(),
+        body: (1..=150)
+            .map(|i| format!("# línea {i}\npkgname=yay"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        options: Vec::new(),
+        multiple: false,
+        accept_label: None,
+        cancel_label: None,
+    };
+    assert!(is_pkgbuild_review(&pkgbuild_req));
+    println!("[AUR UI OK] clasificación repo:/aur:/remove: y modo visor PKGBUILD verificados");
 
     Ok(())
 }

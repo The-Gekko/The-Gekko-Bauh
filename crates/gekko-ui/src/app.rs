@@ -119,6 +119,8 @@ pub struct AppWidgets {
     rendered_inspector_rev: u64,
     rendered_notices_rev: u64,
     rendered_logs_rev: u64,
+    rendered_log_gen: u64,
+    rendered_log_count: usize,
     rendered_filters_rev: u64,
 }
 
@@ -652,6 +654,8 @@ impl Component for GekkoApp {
             rendered_inspector_rev: 0,
             rendered_notices_rev: 0,
             rendered_logs_rev: 0,
+            rendered_log_gen: 0,
+            rendered_log_count: 0,
             rendered_filters_rev: 0,
         };
 
@@ -818,8 +822,7 @@ impl Component for GekkoApp {
                     && self.backend.cancel(task_id)
                 {
                     self.state
-                        .logs
-                        .push(format!("⏹ Cancelación solicitada (tarea #{})", task_id.0));
+                        .push_log(format!("⏹ Cancelación solicitada (tarea #{})", task_id.0));
                     self.logs_rev += 1;
                 }
             }
@@ -1072,12 +1075,22 @@ impl Component for GekkoApp {
         } else if task_active {
             widgets.progress_bar.set_visible(true);
             widgets.progress_bar.pulse();
-            widgets.progress_bar.set_text(Some("Trabajando…"));
+            let text = if self
+                .state
+                .status_text
+                .to_ascii_lowercase()
+                .contains("compilando")
+            {
+                "Compilando…"
+            } else {
+                "Trabajando…"
+            };
+            widgets.progress_bar.set_text(Some(text));
         } else {
             widgets.progress_bar.set_visible(false);
         }
 
-        // Log en vivo
+        // Log en vivo (inserción incremental O(1) para soportar ráfagas largas de makepkg)
         widgets
             .log_toggle
             .set_label(&format!("Log en vivo ({})", self.state.logs.len()));
@@ -1086,8 +1099,28 @@ impl Component for GekkoApp {
 
         if widgets.rendered_logs_rev != self.logs_rev {
             widgets.rendered_logs_rev = self.logs_rev;
-            let text = self.state.logs.join("\n");
-            widgets.log_buffer.set_text(&text);
+            if widgets.rendered_log_gen != self.state.log_generation
+                || widgets.rendered_log_count > self.state.logs.len()
+            {
+                widgets.rendered_log_gen = self.state.log_generation;
+                let text = self.state.logs.join("\n");
+                widgets.log_buffer.set_text(&text);
+                widgets.rendered_log_count = self.state.logs.len();
+            } else if widgets.rendered_log_count < self.state.logs.len() {
+                let mut end_iter = widgets.log_buffer.end_iter();
+                let mut chunk = String::new();
+                for (offset, line) in self.state.logs[widgets.rendered_log_count..]
+                    .iter()
+                    .enumerate()
+                {
+                    if widgets.rendered_log_count > 0 || offset > 0 {
+                        chunk.push('\n');
+                    }
+                    chunk.push_str(line);
+                }
+                widgets.log_buffer.insert(&mut end_iter, &chunk);
+                widgets.rendered_log_count = self.state.logs.len();
+            }
             let mut end_iter = widgets.log_buffer.end_iter();
             widgets
                 .log_view

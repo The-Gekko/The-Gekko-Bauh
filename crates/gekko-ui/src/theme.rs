@@ -542,6 +542,28 @@ textview.gekko-log text {{
     border-radius: 8px;
     padding: 8px 10px;
 }}
+
+.gekko-confirm-option-aur {{
+    background-color: alpha(@gekko_warning, 0.10);
+    border: 1px solid alpha(@gekko_warning, 0.55);
+    border-radius: 8px;
+    padding: 8px 10px;
+}}
+
+.gekko-pkgbuild-frame {{
+    background-color: @gekko_view_bg;
+    border: 1px solid @gekko_border;
+    border-radius: 8px;
+    padding: 4px;
+}}
+
+textview.gekko-pkgbuild,
+textview.gekko-pkgbuild text {{
+    background-color: @gekko_view_bg;
+    color: @gekko_fg;
+    font-family: monospace;
+    font-size: 12px;
+}}
 "#,
         window_bg = p.window_bg,
         view_bg = p.view_bg,
