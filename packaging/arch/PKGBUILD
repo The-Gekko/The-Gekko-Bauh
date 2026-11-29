@@ -1,0 +1,103 @@
+# Maintainer: The-Gekko <https://github.com/The-Gekko>
+# Contributor: Vinicius Moreira <vinicius_fmoreira@hotmail.com> (proyecto original «bauh»)
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  gekko-bauh (Rust): paquete construido desde este mismo repositorio
+#
+#    cd packaging/arch && makepkg -si
+#
+#  Toma el último commit (no los cambios sin commitear) con git+file://, así que
+#  el PKGBUILD tiene que estar en packaging/arch de un clon del repo. Cuando el
+#  repo tenga remoto público, la fuente pasa a ser esa URL y el paquete sube al
+#  AUR tal cual.
+#
+#  Reemplaza a la versión Python (mismo ejecutable, mismo icono, misma
+#  configuración en ~/.config/gekko-bauh): por eso provides/conflicts.
+#
+#  Los campos que ve el usuario van en inglés (convención del AUR). Los
+#  comentarios, en español.
+# ─────────────────────────────────────────────────────────────────────────────
+
+pkgname=gekko-bauh-git
+_name=gekko-bauh
+pkgver=0.1.0.r0.g0000000
+pkgrel=1
+pkgdesc="Graphical package manager for Arch/AUR, Chaotic AUR, Flatpak and Solus (eopkg), written in Rust"
+arch=('x86_64' 'aarch64')
+url="https://github.com/The-Gekko/The-Gekko-Bauh"
+license=('GPL-3.0-or-later')
+depends=(
+  'gtk4'
+  'glib2'
+  'pacman'     # libalpm.so: se enlaza directo
+  'flatpak'    # libflatpak.so: también se enlaza
+  'polkit'     # autoriza al helper
+  'dbus'       # activa al helper bajo demanda
+  'curl'       # descargas del Arch Linux Archive y del índice de eopkg
+  'git'        # clona los PKGBUILD del AUR
+)
+makedepends=('cargo' 'pkgconf')
+optdepends=(
+  'base-devel: build AUR packages'
+  'hyprpolkitagent: polkit agent for Hyprland and other bare compositors'
+)
+provides=("$_name")
+conflicts=("$_name")
+# El LTO de makepkg (-flto en CFLAGS) no aplica a Rust y rompe crates con código C;
+# el de Rust ya va en [profile.release].
+options=('!lto')
+
+source=("$_name::git+file://${startdir%/packaging/arch}")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd "$_name"
+  local _ver
+  _ver="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
+  printf '%s.r%s.g%s' "$_ver" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+prepare() {
+  cd "$_name"
+  export RUSTUP_TOOLCHAIN=stable
+  # Todo lo de la red se baja aquí; build() y check() corren sin red.
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
+}
+
+build() {
+  cd "$_name"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release --workspace --bins
+}
+
+check() {
+  cd "$_name"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  # Las pruebas contra el sistema real están marcadas #[ignore]: aquí no corren.
+  cargo test --frozen --release --workspace
+}
+
+package() {
+  cd "$_name"
+
+  install -Dm755 target/release/gekko-bauh     "$pkgdir/usr/bin/gekko-bauh"
+  install -Dm755 target/release/gekko-bauh-cli "$pkgdir/usr/bin/gekko-bauh-cli"
+
+  # El helper root: D-Bus lo arranca al primer uso, nunca el usuario.
+  install -Dm755 target/release/gekko-bauh-helper "$pkgdir/usr/lib/$_name/gekko-bauh-helper"
+  install -Dm644 data/dbus/org.gekko.Bauh1.conf    "$pkgdir/usr/share/dbus-1/system.d/org.gekko.Bauh1.conf"
+  install -Dm644 data/dbus/org.gekko.Bauh1.service "$pkgdir/usr/share/dbus-1/system-services/org.gekko.Bauh1.service"
+  install -Dm644 data/polkit/org.gekko.bauh.policy "$pkgdir/usr/share/polkit-1/actions/org.gekko.bauh.policy"
+
+  # El .desktop se llama como el app id de GTK: así Wayland le asocia el icono a la ventana.
+  install -Dm644 data/org.gekko.bauh.desktop "$pkgdir/usr/share/applications/org.gekko.bauh.desktop"
+  local _size
+  for _size in 16 32 48 64 128 256 512; do
+    install -Dm644 "data/icons/gekko-bauh-$_size.png" \
+      "$pkgdir/usr/share/icons/hicolor/${_size}x${_size}/apps/gekko-bauh.png"
+  done
+
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

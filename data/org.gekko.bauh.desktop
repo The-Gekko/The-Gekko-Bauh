@@ -1,0 +1,24 @@
+[Desktop Entry]
+Type=Application
+Name=bauh Gekko Edition
+GenericName=Package Manager
+GenericName[ca]=Gestor de paquets
+GenericName[de]=Paketverwaltung
+GenericName[es]=Gestor de paquetes
+GenericName[fr]=Gestionnaire de paquets
+GenericName[it]=Gestore di pacchetti
+GenericName[pt]=Gerenciador de pacotes
+Comment=Install and remove applications (Arch/AUR, Chaotic AUR, Flatpak, Solus eopkg)
+Comment[ca]=Instal·lar i eliminar aplicacions (Arch/AUR, Chaotic AUR, Flatpak, Solus eopkg)
+Comment[de]=Anwendungen installieren und entfernen (Arch/AUR, Chaotic AUR, Flatpak, Solus eopkg)
+Comment[es]=Instalar y eliminar aplicaciones (Arch/AUR, Chaotic AUR, Flatpak, Solus eopkg)
+Comment[fr]=Installer et supprimer des applications (Arch/AUR, Chaotic AUR, Flatpak, Solus eopkg)
+Comment[it]=Installa e rimuovi applicazioni (Arch/AUR, Chaotic AUR, Flatpak, Solus eopkg)
+Comment[pt]=Instale e remova aplicativos (Arch/AUR, Chaotic AUR, Flatpak, Solus eopkg)
+Keywords=package;software;install;update;arch;aur;chaotic;flatpak;eopkg;solus;
+Keywords[es]=paquete;software;instalar;actualizar;arch;aur;chaotic;flatpak;eopkg;solus;
+Categories=System;PackageManager;GTK;
+Exec=gekko-bauh
+Icon=gekko-bauh
+Terminal=false
+StartupNotify=true

@@ -24,3 +24,8 @@ unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+
+# Binarios más chicos y rápidos para el paquete. makepkg quita los símbolos (`strip`).
+[profile.release]
+lto = "thin"
+codegen-units = 1
