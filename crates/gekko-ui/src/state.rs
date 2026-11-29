@@ -432,6 +432,9 @@ pub fn translate_info_key(key: &str) -> &str {
         "info.build_date" => "Fecha de compilación",
         "info.depends" => "Dependencias",
         "info.out_of_date" => "Desactualizado en AUR",
+        "info.ref" => "Referencia",
+        "info.commit" => "Commit",
+        "info.eol" => "Fin de soporte",
         other => other,
     }
 }
@@ -441,17 +444,69 @@ pub fn is_aur_package(pkg: &Package) -> bool {
     pkg.id.gem == GemId::Arch && pkg.id.origin == "aur"
 }
 
+/// Formatea el origen de Flatpak (`system/flathub` → `Flathub · sistema`, `user/flathub` → `Flathub · usuario`).
+pub fn format_flatpak_origin(origin: &str) -> String {
+    let pretty_remote = |remote: &str| -> String {
+        if remote.eq_ignore_ascii_case("flathub") {
+            "Flathub".into()
+        } else {
+            let mut chars = remote.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                None => String::new(),
+            }
+        }
+    };
+
+    if let Some((scope, remote)) = origin.split_once('/') {
+        let scope_label = match scope {
+            "system" => "sistema",
+            "user" => "usuario",
+            other => other,
+        };
+        format!("{} · {scope_label}", pretty_remote(remote))
+    } else {
+        pretty_remote(origin)
+    }
+}
+
 /// Texto claro del badge de origen para diferenciar repositorios precompilados (incluido
-/// `chaotic-aur`) frente a paquetes compilados desde el AUR (`origin == "aur"`).
+/// `chaotic-aur`), paquetes del AUR (`origin == "aur"`) y remotos Flatpak (`Flathub · sistema`).
 pub fn origin_badge_text(id: &PackageId) -> String {
-    if id.gem == GemId::Arch {
-        match id.origin.as_str() {
+    match id.gem {
+        GemId::Arch => match id.origin.as_str() {
             "aur" => "AUR".into(),
             "local" => "local".into(),
             repo => format!("repo: {repo}"),
+        },
+        GemId::Flatpak => format_flatpak_origin(&id.origin),
+        _ => id.origin.clone(),
+    }
+}
+
+/// Identificador técnico breve para mostrar como subtítulo junto a `display_name`.
+/// En Flatpak extrae solo el ID de aplicación (`org.mozilla.firefox`) a partir de refs largos
+/// como `app/org.mozilla.firefox/x86_64/stable` o `org.mozilla.firefox//stable`.
+pub fn short_technical_id(pkg: &Package) -> Option<String> {
+    let candidate = if pkg.id.gem == GemId::Flatpak {
+        let raw = pkg.id.name.as_str();
+        if let Some((app_id, _)) = raw.split_once("//") {
+            app_id
+        } else {
+            let mut parts = raw.split('/');
+            match (parts.next(), parts.next()) {
+                (Some("app" | "runtime"), Some(app_id)) => app_id,
+                _ => raw,
+            }
         }
     } else {
-        id.origin.clone()
+        pkg.id.name.as_str()
+    };
+
+    if candidate.is_empty() || candidate.eq_ignore_ascii_case(&pkg.display_name) {
+        None
+    } else {
+        Some(candidate.to_string())
     }
 }
 
@@ -1107,5 +1162,47 @@ mod tests {
 
         let unchecked = build_confirm_response(&req, true, &[]);
         assert!(unchecked.selected.is_empty());
+    }
+
+    #[test]
+    fn formats_flatpak_origin_and_short_app_id() {
+        let sys_id = PackageId::new(
+            GemId::Flatpak,
+            "system/flathub",
+            "app/org.mozilla.firefox/x86_64/stable",
+        );
+        let user_id = PackageId::new(
+            GemId::Flatpak,
+            "user/flathub",
+            "org.mozilla.firefox//stable",
+        );
+        assert_eq!(origin_badge_text(&sys_id), "Flathub · sistema");
+        assert_eq!(origin_badge_text(&user_id), "Flathub · usuario");
+        assert_eq!(format_flatpak_origin("flathub"), "Flathub");
+
+        let pkg_full = Package {
+            id: sys_id,
+            display_name: "Firefox".into(),
+            summary: Some("Navegador web".into()),
+            kind: PackageKind::App,
+            installed_version: Some("133.0".into()),
+            latest_version: Some("133.0".into()),
+            icon: None,
+            installed_size: Some(120 * 1024 * 1024),
+            ignored_updates: false,
+        };
+        assert_eq!(
+            short_technical_id(&pkg_full).as_deref(),
+            Some("org.mozilla.firefox")
+        );
+
+        let pkg_partial = Package {
+            id: user_id,
+            ..pkg_full
+        };
+        assert_eq!(
+            short_technical_id(&pkg_partial).as_deref(),
+            Some("org.mozilla.firefox")
+        );
     }
 }

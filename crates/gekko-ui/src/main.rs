@@ -7,8 +7,8 @@ mod theme;
 
 use app::{AppInit, GekkoApp, PAGE_SIZE, build_package_row};
 use gekko_core::{
-    Backend, ConfirmOption, ConfirmRequest, Error, Event, GemId, MessageLevel, PackageId, Query,
-    RequestId, TaskId,
+    Backend, ConfirmOption, ConfirmRequest, Error, Event, Gem, GemId, MessageLevel, PackageId,
+    Query, RequestId, TaskId,
 };
 use relm4::RelmApp;
 use state::{
@@ -40,10 +40,10 @@ fn main() -> ExitCode {
     let backend = if is_mock {
         Backend::mock()
     } else {
-        match gem_arch::ArchGem::new() {
-            Ok(arch) => Backend::new(vec![Arc::new(arch)]),
+        match rt.block_on(build_real_backend()) {
+            Ok(backend) => backend,
             Err(err) => {
-                eprintln!("error al iniciar gem-arch: {err}");
+                eprintln!("error al iniciar los gestores reales: {err}");
                 return ExitCode::FAILURE;
             }
         }
@@ -52,6 +52,30 @@ fn main() -> ExitCode {
     let app = RelmApp::new("org.gekko.bauh").with_args(Vec::new());
     app.run::<GekkoApp>(AppInit { backend, is_mock });
     ExitCode::SUCCESS
+}
+
+/// Construye el backend real con `ArchGem` y `FlatpakGem` (solo si `can_work()` devuelve `Ok`).
+async fn build_real_backend() -> gekko_core::Result<Backend> {
+    let mut gems: Vec<Arc<dyn Gem>> = Vec::new();
+    let mut first_error = None;
+
+    match gem_arch::ArchGem::new() {
+        Ok(arch) => gems.push(Arc::new(arch)),
+        Err(err) => first_error = Some(err),
+    }
+
+    let flatpak = gem_flatpak::FlatpakGem::new();
+    if flatpak.can_work().await.is_ok() {
+        gems.push(Arc::new(flatpak));
+    }
+
+    if gems.is_empty()
+        && let Some(err) = first_error
+    {
+        return Err(err);
+    }
+
+    Ok(Backend::new(gems))
 }
 
 /// Comprueba carga de CSS en GTK4 real, los flujos del mock y (salvo `--mock`) el backend real `gem-arch`.
@@ -256,17 +280,23 @@ async fn verify_mock_flows() -> gekko_core::Result<()> {
 }
 
 fn verify_real_arch(rt: &tokio::runtime::Runtime) -> gekko_core::Result<()> {
-    let arch = gem_arch::ArchGem::new()?;
-    let backend = Backend::new(vec![Arc::new(arch)]);
+    let backend = rt.block_on(build_real_backend())?;
+    let active_gems = backend.gem_ids();
+    println!("[REAL OK] gems activas: {:?}", active_gems);
 
-    // 3a. Cargar paquetes instalados reales (~970) y medir creación del primer lote GTK4.
+    // 3a. Cargar paquetes instalados reales (Arch + Flatpak si está disponible) y medir lote GTK4.
     let t0 = Instant::now();
     let installed = rt.block_on(backend.installed())?;
     let load_ms = t0.elapsed().as_millis();
     assert!(
         !installed.is_empty(),
-        "ArchGem::installed debe devolver los paquetes instalados"
+        "el backend real debe devolver los paquetes instalados"
     );
+    let arch_count = installed.iter().filter(|p| p.id.gem == GemId::Arch).count();
+    let flatpak_count = installed
+        .iter()
+        .filter(|p| p.id.gem == GemId::Flatpak)
+        .count();
 
     let t_rows = Instant::now();
     let list_box = gtk4::ListBox::new();
@@ -276,12 +306,24 @@ fn verify_real_arch(rt: &tokio::runtime::Runtime) -> gekko_core::Result<()> {
     }
     let batch_ms = t_rows.elapsed().as_millis();
     println!(
-        "[REAL OK] installed -> {} paquetes leídos en {} ms; primer lote de {} filas GTK4 en {} ms",
+        "[REAL OK] installed -> {} paquetes (Arch: {}, Flatpak: {}) en {} ms; primer lote de {} filas GTK4 en {} ms",
         installed.len(),
+        arch_count,
+        flatpak_count,
         load_ms,
         installed.len().min(PAGE_SIZE),
         batch_ms
     );
+
+    if let Some(fp) = installed.iter().find(|p| p.id.gem == GemId::Flatpak) {
+        let fp_row = build_package_row(fp, false, false, None);
+        list_box.append(&fp_row);
+        println!(
+            "[REAL OK] flatpak ejemplo -> título: «{}», origen: «{}»",
+            fp.display_name,
+            origin_badge_text(&fp.id)
+        );
+    }
 
     // 3b. Búsqueda combinando repos oficiales y AUR.
     let t_search = Instant::now();

@@ -2,8 +2,8 @@
 
 use crate::confirm::show_confirm_dialog;
 use crate::state::{
-    StatusFilter, UiState, format_size, is_aur_package, kind_label, origin_badge_text,
-    translate_info_key,
+    StatusFilter, UiState, format_flatpak_origin, format_size, is_aur_package, kind_label,
+    origin_badge_text, short_technical_id, translate_info_key,
 };
 use crate::theme::{ThemeMode, apply_theme, attach_provider};
 use gekko_core::{
@@ -128,11 +128,21 @@ pub struct AppWidgets {
 }
 
 impl GekkoApp {
-    fn mode_badge(&self) -> &'static str {
+    fn mode_badge(&self) -> String {
         if self.is_mock {
-            "Backend simulado (--mock)"
+            "Backend simulado (--mock)".into()
         } else {
-            "Arch Linux (libalpm + AUR)"
+            let names: Vec<&str> = self
+                .backend
+                .gem_ids()
+                .into_iter()
+                .map(gem_display_name)
+                .collect();
+            if names.is_empty() {
+                "Sistema real".into()
+            } else {
+                names.join(" + ")
+            }
         }
     }
 
@@ -247,9 +257,12 @@ impl Component for GekkoApp {
         title.set_halign(gtk4::Align::Start);
 
         let initial_mode = if is_mock {
-            "Backend simulado (--mock)"
+            "Backend simulado (--mock)".to_string()
         } else {
-            "Arch Linux (libalpm + AUR)"
+            gems.iter()
+                .map(|g| gem_display_name(*g))
+                .collect::<Vec<_>>()
+                .join(" + ")
         };
         let subtitle = gtk4::Label::new(Some(&format!(
             "Tema: {} · {initial_mode}",
@@ -1171,11 +1184,13 @@ pub fn build_package_row(
     let name_lbl = gtk4::Label::new(Some(&pkg.display_name));
     name_lbl.add_css_class("gekko-pkg-name");
     name_lbl.set_halign(gtk4::Align::Start);
+    name_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     name_line.append(&name_lbl);
 
-    if pkg.display_name.to_lowercase() != pkg.id.name.to_lowercase() {
-        let tech_lbl = gtk4::Label::new(Some(&pkg.id.name));
+    if let Some(short_id) = short_technical_id(pkg) {
+        let tech_lbl = gtk4::Label::new(Some(&short_id));
         tech_lbl.add_css_class("gekko-pkg-id");
+        tech_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         name_line.append(&tech_lbl);
     }
 
@@ -1219,6 +1234,9 @@ pub fn build_package_row(
         origin_badge.set_tooltip_text(Some(
             "Arch User Repository: se descarga el PKGBUILD y se compila con makepkg",
         ));
+    } else if pkg.id.gem == GemId::Flatpak {
+        origin_badge.add_css_class("gekko-badge-flatpak");
+        origin_badge.set_tooltip_text(Some(&pkg.id.origin));
     } else if pkg.id.gem == GemId::Arch && pkg.id.origin != "local" {
         origin_badge.add_css_class("gekko-badge-arch");
         origin_badge.set_tooltip_text(Some("Repositorio binario de pacman"));
@@ -1399,16 +1417,24 @@ fn render_inspector(
     widgets.inspector_header.append(&title);
 
     let id_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-    let id_lbl = gtk4::Label::new(Some(&pkg.id.to_string()));
+    let id_text = if pkg.id.gem == GemId::Flatpak {
+        short_technical_id(pkg).unwrap_or_else(|| pkg.id.name.clone())
+    } else {
+        pkg.id.to_string()
+    };
+    let id_lbl = gtk4::Label::new(Some(&id_text));
     id_lbl.add_css_class("gekko-pkg-id");
     id_lbl.set_halign(gtk4::Align::Start);
     id_lbl.set_selectable(true);
+    id_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     id_row.append(&id_lbl);
 
     let origin_chip = gtk4::Label::new(Some(&origin_badge_text(&pkg.id)));
     origin_chip.add_css_class("gekko-badge");
     if is_aur_package(pkg) {
         origin_chip.add_css_class("gekko-badge-aur");
+    } else if pkg.id.gem == GemId::Flatpak {
+        origin_chip.add_css_class("gekko-badge-flatpak");
     } else if pkg.id.gem == GemId::Arch && pkg.id.origin != "local" {
         origin_chip.add_css_class("gekko-badge-arch");
     }
@@ -1516,7 +1542,12 @@ fn render_inspector(
             append_kv(&meta_card, "Licencia", license);
         }
         for field in &info.fields {
-            append_kv(&meta_card, translate_info_key(&field.key), &field.value);
+            let value = if pkg.id.gem == GemId::Flatpak && field.key == "info.origin" {
+                format_flatpak_origin(&field.value)
+            } else {
+                field.value.clone()
+            };
+            append_kv(&meta_card, translate_info_key(&field.key), &value);
         }
         if let Some(url) = &info.homepage {
             let link = gtk4::LinkButton::with_label(url, url);
