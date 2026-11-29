@@ -81,13 +81,45 @@ pub fn fresh_handle(conf: &Config, cache_dir: &Path, max_age: Duration) -> DbRes
     fresh.db_path = cache_dir.to_string_lossy().into_owned();
     let mut handle = alpm_with_conf(&fresh)?;
     let stamp = cache_dir.join(SYNC_STAMP);
-    if !synced_within(&stamp, max_age) {
+    if !synced_within(&stamp, max_age)
+        && let Some(_guard) = claim_sync(cache_dir)
+            .map_err(|err| DbError(format!("{}: {err}", cache_dir.display())))?
+    {
         handle.syncdbs_mut().update(false)?;
         std::fs::write(&stamp, b"")
             .map_err(|err| DbError(format!("{}: {err}", stamp.display())))?;
     }
     Ok(handle)
 }
+
+/// Candado propio (`flock`) de la copia de sincronización. El `db.lck` de libalpm se queda en disco
+/// si el proceso muere a media descarga y a partir de ahí toda sincronización falla; el `flock` lo
+/// suelta el kernel. Como esta copia solo la usa gekko-bauh, si conseguimos el `flock` cualquier
+/// `db.lck` que haya es huérfano y se quita.
+///
+/// `None`: otro proceso de gekko-bauh está sincronizando ahora; se usa la copia como está.
+fn claim_sync(cache_dir: &Path) -> std::io::Result<Option<std::fs::File>> {
+    let guard = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(cache_dir.join(SYNC_LOCK))?;
+    match guard.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
+        Err(std::fs::TryLockError::Error(err)) => return Err(err),
+    }
+    match std::fs::remove_file(cache_dir.join(ALPM_LOCK)) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
+    }
+    Ok(Some(guard))
+}
+
+const SYNC_LOCK: &str = ".gekko-sync.lock";
+/// El candado que deja libalpm en su `dbpath` (aquí, la copia; nunca el de `/var/lib/pacman`).
+const ALPM_LOCK: &str = "db.lck";
 
 /// Archivo vacío cuya fecha de modificación marca la última sincronización correcta.
 const SYNC_STAMP: &str = "last-sync";
@@ -214,4 +246,30 @@ pub fn repo_package(handle: &Alpm, repo: &str, name: &str) -> Option<RepoPkg> {
         .find(|db| db.name() == repo)
         .and_then(|db| db.pkg(name).ok())
         .map(|pkg| repo_pkg(handle, repo, pkg))
+}
+
+#[cfg(test)]
+mod sync_lock_tests {
+    use super::*;
+
+    #[test]
+    fn stale_alpm_lock_is_cleared_and_one_syncer_at_a_time() {
+        let dir = std::env::temp_dir().join(format!("gekko-sync-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(ALPM_LOCK), b"").unwrap();
+
+        let first = claim_sync(&dir).unwrap();
+        assert!(first.is_some());
+        assert!(!dir.join(ALPM_LOCK).exists(), "el db.lck huérfano se quitó");
+
+        // Mientras el primero sincroniza, el segundo no lo pisa (ni le borra su db.lck).
+        std::fs::write(dir.join(ALPM_LOCK), b"").unwrap();
+        assert!(claim_sync(&dir).unwrap().is_none());
+        assert!(dir.join(ALPM_LOCK).exists());
+
+        drop(first);
+        assert!(claim_sync(&dir).unwrap().is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

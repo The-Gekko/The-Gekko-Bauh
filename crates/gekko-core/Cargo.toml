@@ -11,6 +11,9 @@ async-trait.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+toml = "1"
+# Solo para leer una vez el config.yml de la versión Python.
+yaml-rust2 = { version = "0.13", default-features = false }
 
 [lints]
 workspace = true

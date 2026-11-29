@@ -21,14 +21,14 @@ use ksni::TrayMethods;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::time::MissedTickBehavior;
 
-const DEFAULT_INTERVAL_MIN: u64 = 5;
 const ICON: &str = "gekko-bauh";
 const ICON_UPDATES: &str = "gekko-bauh-update";
 const USAGE: &str = "\
 Uso: gekko-bauh-tray [--interval MINUTOS] [--no-notify]
 
-  --interval MINUTOS  cada cuánto buscar actualizaciones (por omisión, 5)
-  --no-notify         solo el icono, sin avisos del escritorio";
+  --interval MINUTOS  cada cuánto buscar actualizaciones (si no, `updates.check_interval` de
+                      ~/.config/gekko-bauh/config.toml, o 5)
+  --no-notify         solo el icono, sin avisos del escritorio (si no, `updates.notifications`)";
 
 pub enum Action {
     Recheck,
@@ -42,10 +42,14 @@ struct Options {
     notify: bool,
 }
 
-fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
+/// Las opciones de la línea de órdenes mandan sobre la configuración.
+fn parse_args(
+    config: &gekko_core::config::Updates,
+    mut args: impl Iterator<Item = String>,
+) -> Result<Options, String> {
     let mut options = Options {
-        interval: Duration::from_secs(DEFAULT_INTERVAL_MIN * 60),
-        notify: true,
+        interval: Duration::from_secs(config.check_interval.max(1) * 60),
+        notify: config.notifications,
     };
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -313,7 +317,8 @@ fn main() -> ExitCode {
     if std::env::args().nth(1).as_deref() == Some(check::FLAG) {
         return check::run_child();
     }
-    let options = match parse_args(std::env::args().skip(1)) {
+    let config = gekko_core::Config::load_or_default();
+    let options = match parse_args(&config.updates, std::env::args().skip(1)) {
         Ok(options) => options,
         Err(err) if err.is_empty() => {
             println!("{USAGE}");
@@ -360,11 +365,12 @@ mod tests {
 
     #[test]
     fn parses_options() {
-        let options = parse_args(args(&[])).unwrap();
+        let defaults = gekko_core::config::Updates::default();
+        let options = parse_args(&defaults, args(&[])).unwrap();
         assert_eq!(options.interval, Duration::from_secs(5 * 60));
         assert!(options.notify);
 
-        let options = parse_args(args(&["--interval", "30", "--no-notify"])).unwrap();
+        let options = parse_args(&defaults, args(&["--interval", "30", "--no-notify"])).unwrap();
         assert_eq!(options.interval, Duration::from_secs(30 * 60));
         assert!(!options.notify);
 
@@ -375,10 +381,19 @@ mod tests {
             &["--foo"],
         ] {
             assert!(
-                parse_args(args(bad)).is_err_and(|e| !e.is_empty()),
+                parse_args(&defaults, args(bad)).is_err_and(|e| !e.is_empty()),
                 "{bad:?}"
             );
         }
-        assert!(parse_args(args(&["--help"])).is_err_and(|e| e.is_empty()));
+        assert!(parse_args(&defaults, args(&["--help"])).is_err_and(|e| e.is_empty()));
+
+        // La configuración da los valores por omisión.
+        let from_config = gekko_core::config::Updates {
+            check_interval: 60,
+            notifications: false,
+        };
+        let options = parse_args(&from_config, args(&[])).unwrap();
+        assert_eq!(options.interval, Duration::from_secs(60 * 60));
+        assert!(!options.notify);
     }
 }

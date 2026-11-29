@@ -19,6 +19,7 @@
 //! ```
 
 pub mod backend;
+pub mod config;
 pub mod error;
 pub mod event;
 pub mod gem;
@@ -26,6 +27,7 @@ pub mod mock;
 pub mod model;
 
 pub use backend::Backend;
+pub use config::Config;
 pub use error::{Error, Result};
 pub use event::{
     ConfirmOption, ConfirmRequest, ConfirmResponse, Event, MessageLevel, RequestId, TaskId,
