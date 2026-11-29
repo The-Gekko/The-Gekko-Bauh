@@ -158,8 +158,10 @@ impl Palette {
             .get("border_color")
             .cloned()
             .unwrap_or_else(|| separate_from(&card_bg, &window_bg, &fg, 0.20));
-        let fg_muted = blend_colors(&fg, &window_bg, 0.65).unwrap_or_else(|| fallback.fg_muted.clone());
-        let hover_bg = blend_colors(&card_bg, &fg, 0.88).unwrap_or_else(|| fallback.hover_bg.clone());
+        let fg_muted =
+            blend_colors(&fg, &window_bg, 0.65).unwrap_or_else(|| fallback.fg_muted.clone());
+        let hover_bg =
+            blend_colors(&card_bg, &fg, 0.88).unwrap_or_else(|| fallback.hover_bg.clone());
         let accent_hover =
             blend_colors(&accent, &fg, 0.85).unwrap_or_else(|| fallback.accent_hover.clone());
 
@@ -625,10 +627,7 @@ fn parse_import_statement(stmt: &str) -> Option<String> {
     } else {
         rest
     };
-    let unquoted = inner
-        .trim_matches('"')
-        .trim_matches('\'')
-        .trim();
+    let unquoted = inner.trim_matches('"').trim_matches('\'').trim();
     if unquoted.is_empty() {
         None
     } else {
@@ -637,16 +636,14 @@ fn parse_import_statement(stmt: &str) -> Option<String> {
 }
 
 fn resolve_import_path(import_target: &str, base_dir: &Path) -> Option<PathBuf> {
-    let cleaned = import_target.strip_prefix("file://").unwrap_or(import_target);
+    let cleaned = import_target
+        .strip_prefix("file://")
+        .unwrap_or(import_target);
     let candidate = if cleaned.starts_with("~/") {
         expand_home(cleaned)
     } else {
         let p = PathBuf::from(cleaned);
-        if p.is_absolute() {
-            p
-        } else {
-            base_dir.join(p)
-        }
+        if p.is_absolute() { p } else { base_dir.join(p) }
     };
     candidate.is_file().then_some(candidate)
 }
@@ -755,11 +752,7 @@ pub fn normalize_color(color: &str) -> Option<String> {
             return None;
         }
         let expanded = match hex.len() {
-            3 | 4 => hex
-                .chars()
-                .take(3)
-                .flat_map(|c| [c, c])
-                .collect::<String>(),
+            3 | 4 => hex.chars().take(3).flat_map(|c| [c, c]).collect::<String>(),
             6 | 8 => hex[..6].to_string(),
             _ => return None,
         };
@@ -856,7 +849,12 @@ fn blend_colors(first: &str, second: &str, ratio: f64) -> Option<String> {
             .round()
             .clamp(0.0, 255.0) as u8
     };
-    Some(format!("#{:02X}{:02X}{:02X}", mix(r1, r2), mix(g1, g2), mix(b1, b2)))
+    Some(format!(
+        "#{:02X}{:02X}{:02X}",
+        mix(r1, r2),
+        mix(g1, g2),
+        mix(b1, b2)
+    ))
 }
 
 fn separate_from(color: &str, base: &str, toward: &str, ratio: f64) -> String {
@@ -910,10 +908,19 @@ mod tests {
         .unwrap();
 
         let colors = read_color_group(&[main_file]);
-        assert_eq!(colors.get("accent_bg_color").map(String::as_str), Some("#008E9E"));
+        assert_eq!(
+            colors.get("accent_bg_color").map(String::as_str),
+            Some("#008E9E")
+        );
         assert!(!colors.contains_key("accent_color"));
-        assert_eq!(colors.get("window_bg_color").map(String::as_str), Some("#141820"));
-        assert_eq!(colors.get("card_bg_color").map(String::as_str), Some("#141820"));
+        assert_eq!(
+            colors.get("window_bg_color").map(String::as_str),
+            Some("#141820")
+        );
+        assert_eq!(
+            colors.get("card_bg_color").map(String::as_str),
+            Some("#141820")
+        );
 
         let palette = Palette::from_dynamic_colors(&colors, &Palette::aurora(), "test");
         assert_eq!(palette.accent, "#008E9E");
@@ -932,7 +939,10 @@ mod tests {
     fn normalizes_short_hex_rgba_and_named_colors() {
         assert_eq!(normalize_color("#0af"), Some("#00AAFF".into()));
         assert_eq!(normalize_color("#11223380"), Some("#112233".into()));
-        assert_eq!(normalize_color("rgba(100%, 0%, 50%, 0.5)"), Some("#FF0080".into()));
+        assert_eq!(
+            normalize_color("rgba(100%, 0%, 50%, 0.5)"),
+            Some("#FF0080".into())
+        );
         assert_eq!(normalize_color("white"), Some("#FFFFFF".into()));
         assert_eq!(normalize_color("oklab(0.5 0.1 -0.1)"), None);
     }

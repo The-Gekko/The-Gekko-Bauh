@@ -332,13 +332,32 @@ mod tests {
         let (state, confirm) = observer.await.unwrap();
         let req = confirm.expect("yay-bin debe emitir Event::Confirm");
         assert!(req.multiple);
-        assert!(req.options.iter().any(|o| o.id == "git" && o.locked && o.selected));
+        assert!(
+            req.options
+                .iter()
+                .any(|o| o.id == "git" && o.locked && o.selected)
+        );
         assert!(req.options.iter().any(|o| o.id == "go" && !o.locked));
 
         // git (bloqueado) fue aceptado y registrado en el log; go (opcional desmarcado) no.
-        assert!(state.logs.iter().any(|l| l.contains("dependencia aceptada: git")));
-        assert!(!state.logs.iter().any(|l| l.contains("dependencia aceptada: go")));
-        assert!(state.notices.iter().any(|n| n.level == MessageLevel::Info && n.title == "Listo"));
+        assert!(
+            state
+                .logs
+                .iter()
+                .any(|l| l.contains("dependencia aceptada: git"))
+        );
+        assert!(
+            !state
+                .logs
+                .iter()
+                .any(|l| l.contains("dependencia aceptada: go"))
+        );
+        assert!(
+            state
+                .notices
+                .iter()
+                .any(|n| n.level == MessageLevel::Info && n.title == "Listo")
+        );
 
         let installed = backend.installed().await.unwrap();
         assert!(installed.iter().any(|p| p.id == id && p.is_installed()));
@@ -413,7 +432,12 @@ mod tests {
 
         let (state, count) = observer.await.unwrap();
         assert_eq!(count, Some(0));
-        assert!(state.logs.iter().any(|l| l.contains("Desinstalando neovim")));
+        assert!(
+            state
+                .logs
+                .iter()
+                .any(|l| l.contains("Desinstalando neovim"))
+        );
 
         let installed = backend.installed().await.unwrap();
         assert!(!installed.iter().any(|p| p.id == id));
@@ -467,7 +491,12 @@ mod tests {
         let (state, saw_upgrade_opt, saw_removal_opt) = observer.await.unwrap();
         assert!(saw_upgrade_opt);
         assert!(saw_removal_opt);
-        assert!(state.logs.iter().any(|l| l.contains("Actualizando firefox")));
+        assert!(
+            state
+                .logs
+                .iter()
+                .any(|l| l.contains("Actualizando firefox"))
+        );
 
         let remaining = backend.updates().await.unwrap();
         assert!(remaining.is_empty());

@@ -355,7 +355,8 @@ impl Component for GekkoApp {
         table_header.append(&col_act);
         left_pane.append(&table_header);
 
-        let empty_list_label = gtk4::Label::new(Some("No se encontraron paquetes con este filtro."));
+        let empty_list_label =
+            gtk4::Label::new(Some("No se encontraron paquetes con este filtro."));
         empty_list_label.add_css_class("gekko-pkg-summary");
         empty_list_label.set_margin_top(24);
         empty_list_label.set_visible(false);
@@ -678,9 +679,7 @@ impl Component for GekkoApp {
             AppInput::BackendEvent(event) => {
                 self.state.apply_event(&event);
                 match event {
-                    Event::TaskStarted { .. }
-                    | Event::Log { .. }
-                    | Event::TaskFinished { .. } => {
+                    Event::TaskStarted { .. } | Event::Log { .. } | Event::TaskFinished { .. } => {
                         self.logs_rev += 1;
                     }
                     Event::Message { .. } => {
@@ -744,7 +743,9 @@ impl Component for GekkoApp {
         if widgets.rendered_notices_rev != self.notices_rev {
             widgets.rendered_notices_rev = self.notices_rev;
             clear_box(&widgets.notices_box);
-            widgets.notices_box.set_visible(!self.state.notices.is_empty());
+            widgets
+                .notices_box
+                .set_visible(!self.state.notices.is_empty());
 
             for notice in &self.state.notices {
                 let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
