@@ -12,9 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 gekko-core.workspace = true
-gem-arch.workspace = true
-gem-flatpak.workspace = true
-gem-eopkg.workspace = true
+gekko-gems.workspace = true
 tokio.workspace = true
 
 [lints]

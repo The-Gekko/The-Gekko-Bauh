@@ -9,6 +9,7 @@
 
 pub mod client;
 pub mod ops;
+pub mod tray;
 
 pub const BUS_NAME: &str = "org.gekko.Bauh1";
 pub const OBJECT_PATH: &str = "/org/gekko/Bauh1";

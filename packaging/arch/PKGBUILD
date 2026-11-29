@@ -84,6 +84,7 @@ package() {
 
   install -Dm755 target/release/gekko-bauh     "$pkgdir/usr/bin/gekko-bauh"
   install -Dm755 target/release/gekko-bauh-cli "$pkgdir/usr/bin/gekko-bauh-cli"
+  install -Dm755 target/release/gekko-bauh-tray "$pkgdir/usr/bin/gekko-bauh-tray"
 
   # El helper root: D-Bus lo arranca al primer uso, nunca el usuario.
   install -Dm755 target/release/gekko-bauh-helper "$pkgdir/usr/lib/$_name/gekko-bauh-helper"
@@ -98,6 +99,9 @@ package() {
     install -Dm644 "data/icons/gekko-bauh-$_size.png" \
       "$pkgdir/usr/share/icons/hicolor/${_size}x${_size}/apps/gekko-bauh.png"
   done
+  # El icono de la bandeja cuando hay actualizaciones (solo existe en 256: el tema lo escala).
+  install -Dm644 data/icons/gekko-bauh-update-256.png \
+    "$pkgdir/usr/share/icons/hicolor/256x256/apps/gekko-bauh-update.png"
 
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

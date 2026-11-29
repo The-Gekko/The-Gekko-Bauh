@@ -1,0 +1,17 @@
+[package]
+name = "gekko-gems"
+description = "Registro de las gems reales de gekko-bauh: lo comparten la UI, la CLI y la bandeja"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+gekko-core.workspace = true
+gem-arch.workspace = true
+gem-flatpak.workspace = true
+gem-eopkg.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,25 @@
+[package]
+name = "gekko-tray"
+description = "Bandeja de gekko-bauh: avisa de actualizaciones sin cargar GTK"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "gekko-bauh-tray"
+path = "src/main.rs"
+
+[dependencies]
+gekko-core.workspace = true
+gekko-gems.workspace = true
+gekko-helper.workspace = true
+tokio = { workspace = true, features = ["process", "signal"] }
+# StatusNotifierItem + dbusmenu. Trae su propio zbus 5 (el resto del proyecto va en zbus 6).
+ksni = "0.3"
+zbus = { version = "6", default-features = false, features = ["tokio", "proxy", "service"] }
+futures-util = { version = "0.3", default-features = false }
+
+[lints]
+workspace = true

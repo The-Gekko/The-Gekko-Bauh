@@ -3,7 +3,6 @@
 
 use gekko_core::{Backend, Event, PackageId, Query};
 use std::process::ExitCode;
-use std::sync::Arc;
 
 const USAGE: &str = "uso: gekko-bauh-cli [--mock] <search TEXTO | installed | updates | install [ORIGEN/]NOMBRE | remove NOMBRE | upgrade [NOMBRE...] | history NOMBRE | downgrade NOMBRE VERSION>";
 
@@ -12,7 +11,7 @@ async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (backend, rest) = match args.strip_prefix(&["--mock".to_string()]) {
         Some(rest) => (Backend::mock(), rest),
-        None => match real_gems().await {
+        None => match gekko_gems::available().await {
             Ok(gems) => (Backend::new(gems), args.as_slice()),
             Err(err) => {
                 eprintln!("error: {err}");
@@ -193,28 +192,6 @@ async fn ask(req: &gekko_core::ConfirmRequest) -> gekko_core::ConfirmResponse {
 }
 
 /// Las gems que funcionan en este sistema. Si ninguna puede trabajar, devuelve el primer error.
-async fn real_gems() -> gekko_core::Result<Vec<Arc<dyn gekko_core::Gem>>> {
-    use gekko_core::Gem;
-    let mut gems: Vec<Arc<dyn Gem>> = Vec::new();
-    let mut first_error = None;
-    match gem_arch::ArchGem::new() {
-        Ok(arch) => gems.push(Arc::new(arch)),
-        Err(err) => first_error = Some(err),
-    }
-    let flatpak = gem_flatpak::FlatpakGem::new();
-    if flatpak.can_work().await.is_ok() {
-        gems.push(Arc::new(flatpak));
-    }
-    let eopkg = gem_eopkg::EopkgGem::new();
-    if eopkg.can_work().await.is_ok() {
-        gems.push(Arc::new(eopkg));
-    }
-    match (gems.is_empty(), first_error) {
-        (true, Some(err)) => Err(err),
-        _ => Ok(gems),
-    }
-}
-
 /// Lo que se le pide al buscador para encontrar `target`:
 /// `pfetch` y `aur/pfetch` → `pfetch`; `org.x.App//stable` y `app/org.x.App/x86_64/stable` → `org.x.App`.
 fn search_term(target: &str) -> &str {
