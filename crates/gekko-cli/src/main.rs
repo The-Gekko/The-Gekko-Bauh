@@ -130,18 +130,24 @@ fn out(line: std::fmt::Arguments<'_>) {
 
 /// Busca un paquete por nombre exacto: primero lo instalado, luego los repos y el AUR.
 /// Con `origen/nombre` (`aur/pfetch`, `extra/firefox`) se elige de dónde, como en pacman.
+///
+/// Los refs de Flatpak (`app/<id>/<arch>/<rama>`, `<id>//<rama>`) llevan `/`: primero se prueba el
+/// texto completo como nombre, y solo si no aparece se lee como `origen/nombre`.
 async fn find(backend: &Backend, target: &str) -> Option<PackageId> {
-    let (origin, name) = match target.split_once('/') {
-        Some((origin, name)) => (Some(origin), name),
-        None => (None, target),
-    };
-    let result = backend.search(Query::new(name)).await.ok()?;
-    result
+    let search_text = search_term(target);
+    let result = backend.search(Query::new(search_text)).await.ok()?;
+    let ids: Vec<PackageId> = result
         .installed
         .into_iter()
         .chain(result.available)
         .map(|p| p.id)
-        .find(|id| id.name == name && origin.is_none_or(|o| id.origin == o))
+        .collect();
+    if let Some(id) = ids.iter().find(|id| id.name == target) {
+        return Some(id.clone());
+    }
+    let (origin, name) = target.split_once('/')?;
+    ids.into_iter()
+        .find(|id| id.name == name && id.origin == origin)
 }
 
 fn not_found(name: &str) -> gekko_core::Result<()> {
@@ -202,5 +208,38 @@ async fn real_gems() -> gekko_core::Result<Vec<Arc<dyn gekko_core::Gem>>> {
     match (gems.is_empty(), first_error) {
         (true, Some(err)) => Err(err),
         _ => Ok(gems),
+    }
+}
+
+/// Lo que se le pide al buscador para encontrar `target`:
+/// `pfetch` y `aur/pfetch` → `pfetch`; `org.x.App//stable` y `app/org.x.App/x86_64/stable` → `org.x.App`.
+fn search_term(target: &str) -> &str {
+    if let Some((id, _branch)) = target.split_once("//") {
+        return id;
+    }
+    let parts: Vec<&str> = target.split('/').collect();
+    match parts.as_slice() {
+        [_kind, id, _arch, _branch] => id,
+        [.., name] => name,
+        [] => target,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::search_term;
+
+    #[test]
+    fn search_term_for_each_target_form() {
+        assert_eq!(search_term("pfetch"), "pfetch");
+        assert_eq!(search_term("aur/pfetch"), "pfetch");
+        assert_eq!(
+            search_term("com.github.tchx84.Flatseal//stable"),
+            "com.github.tchx84.Flatseal"
+        );
+        assert_eq!(
+            search_term("app/org.mozilla.firefox/x86_64/stable"),
+            "org.mozilla.firefox"
+        );
     }
 }
