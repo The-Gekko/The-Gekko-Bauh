@@ -6,7 +6,7 @@ mod state;
 mod theme;
 
 use app::{AppInit, GekkoApp, PAGE_SIZE, build_package_row};
-use gekko_core::{Backend, Event, GemId, MessageLevel, PackageId, Query};
+use gekko_core::{Backend, Error, Event, GemId, MessageLevel, PackageId, Query};
 use relm4::RelmApp;
 use state::{UiState, build_confirm_response};
 use std::cell::RefCell;
@@ -48,7 +48,7 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Comprueba carga de CSS en GTK4 real, los 4 casos del mock y (salvo `--mock`) el backend real `gem-arch`.
+/// Comprueba carga de CSS en GTK4 real, los flujos del mock y (salvo `--mock`) el backend real `gem-arch`.
 fn run_self_test(rt: &tokio::runtime::Runtime, mock_only: bool) -> ExitCode {
     if let Err(err) = gtk4::init() {
         eprintln!("No se pudo inicializar GTK4: {err}");
@@ -79,7 +79,7 @@ fn run_self_test(rt: &tokio::runtime::Runtime, mock_only: bool) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    // 2. Verificar los 4 casos de negocio del mock.
+    // 2. Verificar todos los flujos del mock (install, error, uninstall, upgrade, ignore, downgrade, cancel).
     let mock_result = rt.block_on(verify_mock_flows());
     if let Err(err) = mock_result {
         eprintln!("Self-test mock falló: {err}");
@@ -91,7 +91,7 @@ fn run_self_test(rt: &tokio::runtime::Runtime, mock_only: bool) -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    // 3. Verificar backend real `gem-arch` (paquetes reales, paginación GTK4, búsqueda repos+AUR y error al instalar).
+    // 3. Verificar backend real `gem-arch`.
     match verify_real_arch(rt) {
         Ok(()) => {
             println!("Self-test completo: CSS GTK4, mock y backend real gem-arch verificados.");
@@ -107,6 +107,7 @@ fn run_self_test(rt: &tokio::runtime::Runtime, mock_only: bool) -> ExitCode {
 async fn verify_mock_flows() -> gekko_core::Result<()> {
     let backend = Backend::mock_with_delay(Duration::ZERO);
 
+    // Instalar yay-bin (confirmación de dependencias con opción bloqueada + opcional)
     run_case_with_auto_confirm(&backend, "yay-bin", async {
         backend
             .install(PackageId::new(GemId::Arch, "aur", "yay-bin"))
@@ -114,6 +115,7 @@ async fn verify_mock_flows() -> gekko_core::Result<()> {
     })
     .await?;
 
+    // Instalar paquete-roto (error a mitad de camino)
     let mut rx = backend.subscribe();
     let state_task = tokio::spawn(async move {
         let mut st = UiState::new(ThemeMode::Matugen, "self-test".into());
@@ -138,17 +140,72 @@ async fn verify_mock_flows() -> gekko_core::Result<()> {
     );
     println!("[MOCK OK] paquete-roto -> error capturado: {broken_err}");
 
+    // Ignorar actualizaciones sobre firefox y volver a habilitarlo
+    let firefox = PackageId::new(GemId::Arch, "extra", "firefox");
+    backend.set_ignore_updates(&firefox, true).await?;
+    assert!(!backend.updates().await?.iter().any(|u| u.id == firefox));
+    backend.set_ignore_updates(&firefox, false).await?;
+    assert!(backend.updates().await?.iter().any(|u| u.id == firefox));
+    println!("[MOCK OK] set_ignore_updates(firefox) -> activado y desactivado");
+
+    // Volver a versión anterior (downgrade) sobre neovim desde el historial
+    let neovim = PackageId::new(GemId::Arch, "extra", "neovim");
+    backend
+        .downgrade(neovim.clone(), "anterior-1".into())
+        .await?;
+    let installed_neovim = backend
+        .installed()
+        .await?
+        .into_iter()
+        .find(|p| p.id == neovim)
+        .expect("neovim sigue instalado");
+    assert_eq!(
+        installed_neovim.installed_version.as_deref(),
+        Some("anterior-1")
+    );
+    println!("[MOCK OK] downgrade(neovim -> anterior-1) -> versión restaurada");
+
+    // Desinstalar neovim (confirmación simple)
     run_case_with_auto_confirm(&backend, "desinstalar neovim", async {
-        backend
-            .uninstall(PackageId::new(GemId::Arch, "extra", "neovim"))
-            .await
+        backend.uninstall(neovim).await
     })
     .await?;
 
+    // Actualizar con lista de paquetes y paquete a eliminar
     let updates = backend.updates().await?;
     let ids: Vec<PackageId> = updates.into_iter().map(|u| u.id).collect();
     run_case_with_auto_confirm(&backend, "actualizar", async { backend.upgrade(ids).await })
         .await?;
+
+    // Cancelar una tarea en curso con `backend.cancel(task)`
+    let slow_backend = Backend::mock_with_delay(Duration::from_millis(30));
+    let mut rx = slow_backend.subscribe();
+    let canceller = slow_backend.clone();
+    let watcher = tokio::spawn(async move {
+        let mut st = UiState::new(ThemeMode::Matugen, "self-test".into());
+        while let Ok(ev) = rx.recv().await {
+            st.apply_event(&ev);
+            if let Event::Progress {
+                percent: Some(20), ..
+            } = ev
+                && let Some(task) = st.current_task_id()
+            {
+                canceller.cancel(task);
+            }
+            if matches!(ev, Event::TaskFinished { .. }) {
+                break;
+            }
+        }
+        st
+    });
+    let cancel_err = slow_backend
+        .install(PackageId::new(GemId::Arch, "extra", "gimp"))
+        .await
+        .expect_err("la instalación cancelada debe terminar con Error::Cancelled");
+    assert!(matches!(cancel_err, Error::Cancelled));
+    let cancel_st = watcher.await.expect("watcher");
+    assert!(cancel_st.notices.is_empty());
+    println!("[MOCK OK] cancel(gimp) -> cancelado limpio sin aviso de error");
 
     Ok(())
 }
@@ -222,8 +279,8 @@ fn verify_real_arch(rt: &tokio::runtime::Runtime) -> gekko_core::Result<()> {
         history.len()
     );
 
-    // 3d. Probar el error esperado al intentar instalar en Fase 1 y verificar el banner de error.
-    let err_notice = rt.block_on(async {
+    // 3d. Comprobar error esperado en downgrade real (aún no implementado en Arch).
+    let (downgrade_err, st) = rt.block_on(async {
         let mut rx = backend.subscribe();
         let observer = tokio::spawn(async move {
             let mut st = UiState::new(ThemeMode::Matugen, "real".into());
@@ -236,23 +293,19 @@ fn verify_real_arch(rt: &tokio::runtime::Runtime) -> gekko_core::Result<()> {
             st
         });
         let err = backend
-            .install(pacman_id.clone())
+            .downgrade(pacman_id.clone(), "0.0-1".into())
             .await
-            .expect_err("instalar en fase 1 debe devolver error");
+            .expect_err("downgrade en Arch todavía devuelve error");
         let st = observer.await.expect("observer");
         (err, st)
     });
     assert!(
-        err_notice
-            .1
-            .notices
-            .iter()
-            .any(|n| n.level == MessageLevel::Error && n.body.contains("fase 2")),
-        "debe generarse el banner de error de Fase 1 al intentar instalar"
+        st.notices.iter().any(|n| n.level == MessageLevel::Error),
+        "debe generarse el banner de error al fallar una operación en Arch"
     );
     println!(
-        "[REAL OK] install({}) -> error esperado en banner: {}",
-        pacman_id, err_notice.0
+        "[REAL OK] downgrade({}) -> error esperado en banner: {downgrade_err}",
+        pacman_id
     );
 
     Ok(())

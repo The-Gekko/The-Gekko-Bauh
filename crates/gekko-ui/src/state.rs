@@ -2,8 +2,8 @@
 
 use crate::theme::ThemeMode;
 use gekko_core::{
-    ConfirmRequest, ConfirmResponse, Event, GemId, HistoryEntry, MessageLevel, Package, PackageId,
-    PackageInfo, PackageKind, PackageUpdate, Query, SearchResult, TaskId,
+    ConfirmOption, ConfirmRequest, ConfirmResponse, Event, GemId, HistoryEntry, MessageLevel,
+    Package, PackageId, PackageInfo, PackageKind, PackageUpdate, Query, SearchResult, TaskId,
 };
 
 /// Filtro de estado en la vista principal de paquetes.
@@ -47,7 +47,7 @@ pub struct UiState {
     pub selected_pkg: Option<PackageId>,
     pub selected_info: Option<PackageInfo>,
     pub selected_history: Vec<HistoryEntry>,
-    pub active_task: Option<(TaskId, String)>,
+    pub active_tasks: Vec<(TaskId, String)>,
     pub status_text: String,
     pub substatus_text: String,
     pub progress: Option<u8>,
@@ -69,7 +69,7 @@ impl UiState {
             selected_pkg: None,
             selected_info: None,
             selected_history: Vec::new(),
-            active_task: None,
+            active_tasks: Vec::new(),
             status_text: "Listo".into(),
             substatus_text: String::new(),
             progress: None,
@@ -159,6 +159,39 @@ impl UiState {
         self.updates.iter().map(|u| u.id.clone()).collect()
     }
 
+    pub fn current_task_id(&self) -> Option<TaskId> {
+        self.active_tasks.last().map(|(id, _)| *id)
+    }
+
+    pub fn push_notice(
+        &mut self,
+        level: MessageLevel,
+        title: impl Into<String>,
+        body: impl Into<String>,
+    ) {
+        let title = title.into();
+        let body = body.into();
+        let prefix = match level {
+            MessageLevel::Info => "INFO",
+            MessageLevel::Warning => "AVISO",
+            MessageLevel::Error => "ERROR",
+        };
+        self.logs.push(format!("[{prefix}] {title}: {body}"));
+        let id = self.next_notice_id;
+        self.next_notice_id += 1;
+        self.notices.push(Notice {
+            id,
+            level,
+            title,
+            body,
+        });
+        // Limitar pila visual a los últimos 5 avisos.
+        if self.notices.len() > 5 {
+            let overflow = self.notices.len() - 5;
+            self.notices.drain(0..overflow);
+        }
+    }
+
     pub fn dismiss_notice(&mut self, id: u64) {
         self.notices.retain(|n| n.id != id);
     }
@@ -171,7 +204,8 @@ impl UiState {
     pub fn apply_event(&mut self, event: &Event) {
         match event {
             Event::TaskStarted { task, title } => {
-                self.active_task = Some((*task, title.clone()));
+                self.active_tasks.retain(|(id, _)| id != task);
+                self.active_tasks.push((*task, title.clone()));
                 self.status_text = title.clone();
                 self.substatus_text.clear();
                 self.progress = None;
@@ -192,25 +226,7 @@ impl UiState {
             Event::Message {
                 level, title, body, ..
             } => {
-                let prefix = match level {
-                    MessageLevel::Info => "INFO",
-                    MessageLevel::Warning => "AVISO",
-                    MessageLevel::Error => "ERROR",
-                };
-                self.logs.push(format!("[{prefix}] {title}: {body}"));
-                let id = self.next_notice_id;
-                self.next_notice_id += 1;
-                self.notices.push(Notice {
-                    id,
-                    level: *level,
-                    title: title.clone(),
-                    body: body.clone(),
-                });
-                // Limitar pila visual a los últimos 5 avisos.
-                if self.notices.len() > 5 {
-                    let overflow = self.notices.len() - 5;
-                    self.notices.drain(0..overflow);
-                }
+                self.push_notice(*level, title.clone(), body.clone());
             }
             Event::Confirm(req) => {
                 self.status_text = format!("Esperando confirmación: {}", req.title);
@@ -218,22 +234,37 @@ impl UiState {
                     .push(format!("? Confirmación solicitada: {}", req.title));
             }
             Event::TaskFinished { task, success } => {
-                if self.active_task.as_ref().is_some_and(|(id, _)| id == task) {
-                    self.active_task = None;
+                self.active_tasks.retain(|(id, _)| id != task);
+                if self.active_tasks.is_empty() {
+                    self.progress = None;
+                    self.substatus_text.clear();
+                    if *success {
+                        self.status_text = "Operación completada".into();
+                    } else {
+                        self.status_text =
+                            "La operación terminó con errores o fue cancelada".into();
+                    }
+                } else if let Some((_, title)) = self.active_tasks.last() {
+                    self.status_text = title.clone();
                 }
-                self.progress = None;
-                self.substatus_text.clear();
                 if *success {
-                    self.status_text = "Operación completada".into();
                     self.logs.push("✓ Tarea finalizada con éxito".into());
                 } else {
-                    self.status_text = "La operación terminó con errores o fue cancelada".into();
                     self.logs
                         .push("✗ Tarea finalizada sin éxito (error o cancelación)".into());
                 }
             }
         }
     }
+}
+
+/// Indica si una `ConfirmOption` representa un paquete que se va a eliminar
+/// (`remove:<nombre>` en `gem-arch`, o `detail` `"eliminar"` / `"se quitará"`).
+pub fn is_removal_option(opt: &ConfirmOption) -> bool {
+    opt.id.starts_with("remove:")
+        || opt.detail.as_deref().is_some_and(|d| {
+            d.eq_ignore_ascii_case("eliminar") || d.eq_ignore_ascii_case("se quitará")
+        })
 }
 
 /// Construye la `ConfirmResponse` garantizando que las opciones bloqueadas (`locked`)
@@ -582,5 +613,146 @@ mod tests {
         assert!(state.packages[0].has_update());
         state.status_filter = StatusFilter::Updates;
         assert_eq!(state.filtered_packages().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn cancel_active_task_stops_operation_without_error_notice() {
+        let backend = Backend::mock_with_delay(Duration::from_millis(40));
+        let mut rx = backend.subscribe();
+        let canceller = backend.clone();
+
+        let observer = tokio::spawn(async move {
+            let mut state = UiState::new(ThemeMode::Matugen, "test".into());
+            let mut cancelled = false;
+            while let Ok(event) = rx.recv().await {
+                state.apply_event(&event);
+                if !cancelled
+                    && let Event::Progress {
+                        percent: Some(p), ..
+                    } = event
+                    && p >= 20
+                {
+                    let task = state.current_task_id().expect("debe haber tarea activa");
+                    assert!(canceller.cancel(task));
+                    cancelled = true;
+                }
+                if matches!(event, Event::TaskFinished { .. }) {
+                    break;
+                }
+            }
+            (state, cancelled)
+        });
+
+        let id = PackageId::new(GemId::Arch, "extra", "gimp");
+        let err = backend.install(id).await.unwrap_err();
+        assert!(matches!(err, Error::Cancelled));
+
+        let (state, cancelled) = observer.await.unwrap();
+        assert!(cancelled);
+        assert!(state.current_task_id().is_none());
+        assert!(
+            state.notices.is_empty(),
+            "cancelar no debe producir aviso de error"
+        );
+    }
+
+    #[tokio::test]
+    async fn set_ignore_updates_toggles_flag_and_unsupported_creates_warning_notice() {
+        let backend = mock_backend();
+        let id = PackageId::new(GemId::Arch, "extra", "firefox");
+
+        backend.set_ignore_updates(&id, true).await.unwrap();
+        let updates = backend.updates().await.unwrap();
+        assert!(!updates.iter().any(|u| u.id == id));
+
+        let installed = backend.installed().await.unwrap();
+        assert!(installed.iter().any(|p| p.id == id && p.ignored_updates));
+
+        backend.set_ignore_updates(&id, false).await.unwrap();
+        assert!(backend.updates().await.unwrap().iter().any(|u| u.id == id));
+
+        let mut state = UiState::new(ThemeMode::Matugen, "test".into());
+        let err = Error::Unsupported("firefox está en IgnorePkg".into());
+        if let Error::Unsupported(reason) = err {
+            state.push_notice(MessageLevel::Warning, "Ignorar actualizaciones", reason);
+        }
+        assert!(
+            state
+                .notices
+                .iter()
+                .any(|n| { n.level == MessageLevel::Warning && n.body.contains("IgnorePkg") })
+        );
+    }
+
+    #[tokio::test]
+    async fn downgrade_from_history_changes_installed_version_in_mock() {
+        let backend = mock_backend();
+        let id = PackageId::new(GemId::Arch, "extra", "neovim");
+
+        let history = backend.history(&id).await.unwrap();
+        let previous = history
+            .iter()
+            .find(|h| !h.is_current)
+            .expect("el mock incluye versión anterior");
+
+        backend
+            .downgrade(id.clone(), previous.version.clone())
+            .await
+            .unwrap();
+
+        let neovim = backend
+            .installed()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|p| p.id == id)
+            .unwrap();
+        assert_eq!(neovim.installed_version.as_deref(), Some("anterior-1"));
+        assert!(neovim.has_update());
+    }
+
+    #[test]
+    fn upgrade_confirm_allows_unchecking_unlocked_and_identifies_removals() {
+        use gekko_core::RequestId;
+
+        let opt_firefox = ConfirmOption {
+            selected: true,
+            locked: false,
+            detail: Some("133.0-1 → 133.0.3-1".into()),
+            ..ConfirmOption::new("firefox", "firefox")
+        };
+        let opt_mesa = ConfirmOption {
+            selected: true,
+            locked: false,
+            detail: Some("24.2-1 → 24.3-1".into()),
+            ..ConfirmOption::new("mesa", "mesa")
+        };
+        let opt_remove = ConfirmOption {
+            selected: true,
+            locked: true,
+            detail: Some("se quitará".into()),
+            ..ConfirmOption::new("remove:python-legacy", "python-legacy")
+        };
+
+        assert!(!is_removal_option(&opt_firefox));
+        assert!(is_removal_option(&opt_remove));
+
+        let req = ConfirmRequest {
+            id: RequestId(1),
+            task: TaskId(1),
+            title: "Actualizar paquetes".into(),
+            body: "Revisa".into(),
+            options: vec![opt_firefox, opt_mesa, opt_remove],
+            multiple: true,
+            accept_label: None,
+            cancel_label: None,
+        };
+
+        // El usuario desmarca `mesa` (locked=false) y deja `firefox`.
+        let resp = build_confirm_response(&req, true, &["firefox".into()]);
+        assert!(resp.accepted);
+        assert!(resp.selected.contains(&"firefox".into()));
+        assert!(!resp.selected.contains(&"mesa".into()));
+        assert!(resp.selected.contains(&"remove:python-legacy".into()));
     }
 }

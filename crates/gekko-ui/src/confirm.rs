@@ -1,6 +1,6 @@
 //! Diálogo modal genérico en GTK4 para responder a `Event::Confirm(ConfirmRequest)`.
 
-use crate::state::build_confirm_response;
+use crate::state::{build_confirm_response, is_removal_option};
 use gekko_core::{Backend, ConfirmRequest};
 use gtk4::prelude::*;
 use std::cell::Cell;
@@ -13,7 +13,7 @@ pub fn show_confirm_dialog(parent: &gtk4::Window, req: ConfirmRequest, backend: 
         .title(&req.title)
         .modal(true)
         .transient_for(parent)
-        .default_width(520)
+        .default_width(540)
         .resizable(true)
         .build();
     dialog.add_css_class("gekko-dialog");
@@ -36,22 +36,42 @@ pub fn show_confirm_dialog(parent: &gtk4::Window, req: ConfirmRequest, backend: 
     body_label.set_xalign(0.0);
     root.append(&body_label);
 
-    let mut checks: Vec<(String, gtk4::CheckButton)> = Vec::with_capacity(req.options.len());
+    let mut checks: Vec<(String, bool, gtk4::CheckButton)> = Vec::with_capacity(req.options.len());
 
     if !req.options.is_empty() {
+        let has_toggleable = req.multiple && req.options.iter().any(|o| !o.locked);
+        let toggle_all_bar = if has_toggleable {
+            let bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+            let hint =
+                gtk4::Label::new(Some("Puedes desmarcar las opciones que no quieras incluir"));
+            hint.add_css_class("gekko-subtitle");
+            hint.set_hexpand(true);
+            hint.set_halign(gtk4::Align::Start);
+            bar.append(&hint);
+            root.append(&bar);
+            Some(bar)
+        } else {
+            None
+        };
+
         let scroller = gtk4::ScrolledWindow::builder()
             .hexpand(true)
             .vexpand(true)
             .min_content_height(180)
-            .max_content_height(340)
+            .max_content_height(360)
             .build();
 
         let list = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
         let mut first_radio: Option<gtk4::CheckButton> = None;
 
         for opt in &req.options {
+            let removal = is_removal_option(opt);
             let card = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
-            card.add_css_class("gekko-confirm-option");
+            if removal {
+                card.add_css_class("gekko-confirm-option-remove");
+            } else {
+                card.add_css_class("gekko-confirm-option");
+            }
 
             let top_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
             top_row.set_valign(gtk4::Align::Center);
@@ -75,7 +95,12 @@ pub fn show_confirm_dialog(parent: &gtk4::Window, req: ConfirmRequest, backend: 
             opt_label.set_xalign(0.0);
             top_row.append(&opt_label);
 
-            if opt.locked {
+            if removal {
+                let rm_badge = gtk4::Label::new(Some("Quitar"));
+                rm_badge.add_css_class("gekko-badge");
+                rm_badge.add_css_class("gekko-badge-danger");
+                top_row.append(&rm_badge);
+            } else if opt.locked {
                 let locked_badge = gtk4::Label::new(Some("Obligatorio"));
                 locked_badge.add_css_class("gekko-badge");
                 top_row.append(&locked_badge);
@@ -84,7 +109,7 @@ pub fn show_confirm_dialog(parent: &gtk4::Window, req: ConfirmRequest, backend: 
             if let Some(detail) = &opt.detail {
                 let detail_badge = gtk4::Label::new(Some(detail));
                 detail_badge.add_css_class("gekko-badge");
-                if detail.eq_ignore_ascii_case("eliminar") {
+                if removal {
                     detail_badge.add_css_class("gekko-badge-danger");
                 } else if detail.contains('→') {
                     detail_badge.add_css_class("gekko-badge-update");
@@ -105,7 +130,42 @@ pub fn show_confirm_dialog(parent: &gtk4::Window, req: ConfirmRequest, backend: 
             }
 
             list.append(&card);
-            checks.push((opt.id.clone(), check));
+            checks.push((opt.id.clone(), opt.locked, check));
+        }
+
+        if let Some(bar) = toggle_all_bar {
+            let select_all_btn = gtk4::Button::with_label("Marcar todos");
+            select_all_btn.add_css_class("gekko-btn");
+            {
+                let buttons: Vec<gtk4::CheckButton> = checks
+                    .iter()
+                    .filter(|(_, locked, _)| !*locked)
+                    .map(|(_, _, btn)| btn.clone())
+                    .collect();
+                select_all_btn.connect_clicked(move |_| {
+                    for btn in &buttons {
+                        btn.set_active(true);
+                    }
+                });
+            }
+
+            let unselect_btn = gtk4::Button::with_label("Desmarcar opcionales");
+            unselect_btn.add_css_class("gekko-btn");
+            {
+                let buttons: Vec<gtk4::CheckButton> = checks
+                    .iter()
+                    .filter(|(_, locked, _)| !*locked)
+                    .map(|(_, _, btn)| btn.clone())
+                    .collect();
+                unselect_btn.connect_clicked(move |_| {
+                    for btn in &buttons {
+                        btn.set_active(false);
+                    }
+                });
+            }
+
+            bar.append(&select_all_btn);
+            bar.append(&unselect_btn);
         }
 
         scroller.set_child(Some(&list));
@@ -145,8 +205,8 @@ pub fn show_confirm_dialog(parent: &gtk4::Window, req: ConfirmRequest, backend: 
             }
             let checked_ids: Vec<String> = checks
                 .iter()
-                .filter(|(_, btn)| btn.is_active())
-                .map(|(id, _)| id.clone())
+                .filter(|(_, _, btn)| btn.is_active())
+                .map(|(id, _, _)| id.clone())
                 .collect();
             let response = build_confirm_response(&req_rc, true, &checked_ids);
             backend.respond(response);

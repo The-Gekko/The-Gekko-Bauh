@@ -453,6 +453,12 @@ list.gekko-list row:selected {{
     border-color: alpha(@gekko_error, 0.55);
 }}
 
+.gekko-badge-ignored {{
+    background-color: alpha(@gekko_fg_muted, 0.16);
+    color: @gekko_fg_muted;
+    border-color: alpha(@gekko_fg_muted, 0.45);
+}}
+
 .gekko-inspector {{
     background-color: @gekko_window_bg;
     border-left: 1px solid @gekko_border;
@@ -526,6 +532,13 @@ textview.gekko-log text {{
 .gekko-confirm-option {{
     background-color: @gekko_card_bg;
     border: 1px solid @gekko_border;
+    border-radius: 8px;
+    padding: 8px 10px;
+}}
+
+.gekko-confirm-option-remove {{
+    background-color: alpha(@gekko_error, 0.14);
+    border: 1px solid alpha(@gekko_error, 0.65);
     border-radius: 8px;
     padding: 8px 10px;
 }}

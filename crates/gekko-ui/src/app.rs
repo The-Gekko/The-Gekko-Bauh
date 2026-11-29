@@ -4,7 +4,7 @@ use crate::confirm::show_confirm_dialog;
 use crate::state::{StatusFilter, UiState, format_size, kind_label, translate_info_key};
 use crate::theme::{ThemeMode, apply_theme, attach_provider};
 use gekko_core::{
-    Backend, Event, GemId, HistoryEntry, MessageLevel, Package, PackageId, PackageInfo,
+    Backend, Error, Event, GemId, HistoryEntry, MessageLevel, Package, PackageId, PackageInfo,
     PackageUpdate, SearchResult,
 };
 use gtk4::prelude::*;
@@ -53,6 +53,20 @@ pub enum AppInput {
     Uninstall(PackageId),
     Upgrade(Vec<PackageId>),
     UpgradeAll,
+    Downgrade {
+        id: PackageId,
+        version: String,
+    },
+    SetIgnoreUpdates {
+        id: PackageId,
+        ignore: bool,
+    },
+    IgnoreUpdatesDone {
+        id: PackageId,
+        ignore: bool,
+        result: Result<(), Error>,
+    },
+    CancelActiveTask,
     SetTheme(ThemeMode),
     ReloadTheme,
     DismissNotice(u64),
@@ -95,6 +109,7 @@ pub struct AppWidgets {
     status_label: gtk4::Label,
     substatus_label: gtk4::Label,
     progress_bar: gtk4::ProgressBar,
+    cancel_btn: gtk4::Button,
     log_toggle: gtk4::ToggleButton,
     log_revealer: gtk4::Revealer,
     log_view: gtk4::TextView,
@@ -563,6 +578,17 @@ impl Component for GekkoApp {
         progress_bar.set_visible(false);
         statusbar.append(&progress_bar);
 
+        let cancel_btn = gtk4::Button::with_label("Cancelar");
+        cancel_btn.add_css_class("gekko-btn-danger");
+        cancel_btn.set_visible(false);
+        {
+            let tx = sender.input_sender().clone();
+            cancel_btn.connect_clicked(move |_| {
+                let _ = tx.send(AppInput::CancelActiveTask);
+            });
+        }
+        statusbar.append(&cancel_btn);
+
         let log_toggle = gtk4::ToggleButton::with_label("Log en vivo (0)");
         log_toggle.add_css_class("gekko-btn");
         {
@@ -617,6 +643,7 @@ impl Component for GekkoApp {
             status_label,
             substatus_label,
             progress_bar,
+            cancel_btn,
             log_toggle,
             log_revealer,
             log_view,
@@ -734,6 +761,66 @@ impl Component for GekkoApp {
                 let ids = self.state.update_package_ids();
                 if !ids.is_empty() {
                     let _ = sender.input_sender().send(AppInput::Upgrade(ids));
+                }
+            }
+            AppInput::Downgrade { id, version } => {
+                if self.mutation_running {
+                    return;
+                }
+                self.mutation_running = true;
+                self.log_visible = true;
+                self.list_rev += 1;
+                self.inspector_rev += 1;
+                let backend = self.backend.clone();
+                let tx = sender.input_sender().clone();
+                tokio::spawn(async move {
+                    let _ = backend.downgrade(id, version).await;
+                    let _ = tx.send(AppInput::MutationDone);
+                });
+            }
+            AppInput::SetIgnoreUpdates { id, ignore } => {
+                let backend = self.backend.clone();
+                let tx = sender.input_sender().clone();
+                tokio::spawn(async move {
+                    let result = backend.set_ignore_updates(&id, ignore).await;
+                    let _ = tx.send(AppInput::IgnoreUpdatesDone { id, ignore, result });
+                });
+            }
+            AppInput::IgnoreUpdatesDone { id, ignore, result } => match result {
+                Ok(()) => {
+                    if let Some(pkg) = self.state.packages.iter_mut().find(|p| p.id == id) {
+                        pkg.ignored_updates = ignore;
+                    }
+                    self.list_rev += 1;
+                    self.inspector_rev += 1;
+                    self.spawn_refresh(&sender);
+                }
+                Err(Error::Unsupported(reason)) => {
+                    self.state.push_notice(
+                        MessageLevel::Warning,
+                        "Ignorar actualizaciones",
+                        reason,
+                    );
+                    self.notices_rev += 1;
+                    self.logs_rev += 1;
+                    self.inspector_rev += 1;
+                }
+                Err(err) => {
+                    self.state
+                        .push_notice(MessageLevel::Error, "Error", err.to_string());
+                    self.notices_rev += 1;
+                    self.logs_rev += 1;
+                    self.inspector_rev += 1;
+                }
+            },
+            AppInput::CancelActiveTask => {
+                if let Some(task_id) = self.state.current_task_id()
+                    && self.backend.cancel(task_id)
+                {
+                    self.state
+                        .logs
+                        .push(format!("⏹ Cancelación solicitada (tarea #{})", task_id.0));
+                    self.logs_rev += 1;
                 }
             }
             AppInput::SetTheme(mode) => {
@@ -961,8 +1048,10 @@ impl Component for GekkoApp {
         }
 
         // Barra de estado y progreso
-        let task_active = self.state.active_task.is_some();
+        let task_active = self.state.current_task_id().is_some();
         widgets.spinner.set_visible(task_active);
+        widgets.cancel_btn.set_visible(task_active);
+        widgets.cancel_btn.set_sensitive(task_active);
         if task_active {
             widgets.spinner.start();
         } else {
@@ -1086,6 +1175,12 @@ pub fn build_package_row(
         badge.add_css_class("gekko-badge-installed");
         badge.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         ver_box.append(&badge);
+        if pkg.ignored_updates {
+            let ign = gtk4::Label::new(Some("Ignorado"));
+            ign.add_css_class("gekko-badge");
+            ign.add_css_class("gekko-badge-ignored");
+            ver_box.append(&ign);
+        }
     } else {
         let avail = gtk4::Label::new(Some(pkg.latest_version.as_deref().unwrap_or("-")));
         avail.add_css_class("gekko-pkg-summary");
@@ -1260,6 +1355,37 @@ fn render_inspector(
     }
     widgets.inspector_header.append(&action_row);
 
+    if pkg.is_installed() {
+        let ignore_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        ignore_row.add_css_class("gekko-card");
+        ignore_row.set_valign(gtk4::Align::Center);
+
+        let ignore_lbl = gtk4::Label::new(Some("Ignorar actualizaciones"));
+        ignore_lbl.add_css_class("gekko-pkg-name");
+        ignore_lbl.set_halign(gtk4::Align::Start);
+        ignore_lbl.set_hexpand(true);
+
+        let ignore_switch = gtk4::Switch::new();
+        ignore_switch.set_active(pkg.ignored_updates);
+        ignore_switch.set_sensitive(!busy);
+        ignore_switch.set_valign(gtk4::Align::Center);
+        {
+            let id = pkg.id.clone();
+            let tx = sender.input_sender().clone();
+            ignore_switch.connect_state_set(move |_, active| {
+                let _ = tx.send(AppInput::SetIgnoreUpdates {
+                    id: id.clone(),
+                    ignore: active,
+                });
+                gtk4::glib::Propagation::Proceed
+            });
+        }
+
+        ignore_row.append(&ignore_lbl);
+        ignore_row.append(&ignore_switch);
+        widgets.inspector_header.append(&ignore_row);
+    }
+
     // Pestaña Información
     if let Some(info) = info {
         if let Some(desc) = &info.description {
@@ -1345,6 +1471,20 @@ fn render_inspector(
                 badge.add_css_class("gekko-badge");
                 badge.add_css_class("gekko-badge-installed");
                 card.append(&badge);
+            } else if pkg.is_installed() && !entry.version.is_empty() {
+                let downgrade_btn = gtk4::Button::with_label("Volver a esta versión");
+                downgrade_btn.add_css_class("gekko-btn");
+                downgrade_btn.set_sensitive(!busy);
+                let id = pkg.id.clone();
+                let version = entry.version.clone();
+                let tx = sender.input_sender().clone();
+                downgrade_btn.connect_clicked(move |_| {
+                    let _ = tx.send(AppInput::Downgrade {
+                        id: id.clone(),
+                        version: version.clone(),
+                    });
+                });
+                card.append(&downgrade_btn);
             }
 
             widgets.inspector_history_box.append(&card);
