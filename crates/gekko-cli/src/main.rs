@@ -5,7 +5,7 @@ use gekko_core::{Backend, Event, PackageId, Query};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-const USAGE: &str = "uso: gekko-bauh-cli [--mock] <search TEXTO | installed | updates>";
+const USAGE: &str = "uso: gekko-bauh-cli [--mock] <search TEXTO | installed | updates | install NOMBRE | remove NOMBRE | upgrade [NOMBRE...]>";
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -21,10 +21,18 @@ async fn main() -> ExitCode {
         },
     };
     let mut events = backend.subscribe();
+    let responder = backend.clone();
     tokio::spawn(async move {
         while let Ok(event) = events.recv().await {
-            if let Event::Message { title, body, .. } = event {
-                eprintln!("[{title}] {body}");
+            match event {
+                Event::Message { title, body, .. } => eprintln!("[{title}] {body}"),
+                Event::Status { text, .. } => eprintln!(":: {text}"),
+                Event::Log { line, .. } => eprintln!("   {line}"),
+                Event::Confirm(req) => {
+                    let response = ask(&req).await;
+                    responder.respond(response);
+                }
+                _ => {}
             }
         }
     });
@@ -42,6 +50,30 @@ async fn main() -> ExitCode {
             pkgs.iter()
                 .for_each(|p| print_pkg(true, &p.id, p.installed_version.as_deref()));
         }),
+        [cmd, name] if cmd == "install" => match find(&backend, name).await {
+            Some(id) => backend.install(id).await,
+            None => not_found(name),
+        },
+        [cmd, name] if cmd == "remove" => match find(&backend, name).await {
+            Some(id) => backend.uninstall(id).await,
+            None => not_found(name),
+        },
+        [cmd, names @ ..] if cmd == "upgrade" => match backend.updates().await {
+            Ok(updates) => {
+                let ids: Vec<PackageId> = updates
+                    .into_iter()
+                    .map(|u| u.id)
+                    .filter(|id| names.is_empty() || names.contains(&id.name))
+                    .collect();
+                if ids.is_empty() {
+                    eprintln!("no hay actualizaciones que aplicar");
+                    Ok(())
+                } else {
+                    backend.upgrade(ids).await
+                }
+            }
+            Err(err) => Err(err),
+        },
         [cmd] if cmd == "updates" => backend.updates().await.map(|ups| {
             ups.iter().for_each(|u| {
                 out(format_args!(
@@ -76,5 +108,58 @@ fn out(line: std::fmt::Arguments<'_>) {
     use std::io::Write;
     if writeln!(std::io::stdout().lock(), "{line}").is_err() {
         std::process::exit(0);
+    }
+}
+
+/// Busca un paquete por nombre exacto: primero lo instalado, luego los repos y el AUR.
+async fn find(backend: &Backend, name: &str) -> Option<PackageId> {
+    let result = backend.search(Query::new(name)).await.ok()?;
+    result
+        .installed
+        .into_iter()
+        .chain(result.available)
+        .map(|p| p.id)
+        .find(|id| id.name == name)
+}
+
+fn not_found(name: &str) -> gekko_core::Result<()> {
+    eprintln!("no se encontró el paquete {name}");
+    Err(gekko_core::Error::Cancelled)
+}
+
+/// Muestra una pregunta en la terminal y acepta con «s» o «y». Las opciones se aceptan tal como
+/// vienen marcadas: la CLI no permite desmarcarlas.
+async fn ask(req: &gekko_core::ConfirmRequest) -> gekko_core::ConfirmResponse {
+    eprintln!("\n{}\n{}", req.title, req.body);
+    for option in &req.options {
+        let mark = if option.selected { "x" } else { " " };
+        eprintln!(
+            "  [{mark}] {}  {}",
+            option.label,
+            option.detail.as_deref().unwrap_or_default()
+        );
+    }
+    eprint!("¿Continuar? [s/N] ");
+    let line = tokio::task::spawn_blocking(|| {
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).map(|_| line)
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .unwrap_or_default();
+    let accepted = matches!(
+        line.trim().to_lowercase().as_str(),
+        "s" | "si" | "sí" | "y" | "yes"
+    );
+    gekko_core::ConfirmResponse {
+        id: req.id,
+        accepted,
+        selected: req
+            .options
+            .iter()
+            .filter(|o| o.selected)
+            .map(|o| o.id.clone())
+            .collect(),
     }
 }

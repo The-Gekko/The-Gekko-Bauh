@@ -1,0 +1,297 @@
+//! `gekko-bauh-helper`: lo arranca D-Bus como root cuando un cliente llama a `org.gekko.Bauh1`
+//! (ver `data/dbus/`), y termina solo tras un rato sin trabajo.
+
+use gekko_helper::ops::{self, Op};
+use gekko_helper::{BUS_NAME, OBJECT_PATH, POLKIT_ACTION, progress_from_line};
+use std::collections::HashMap;
+use std::os::unix::fs::MetadataExt;
+use std::process::{ExitCode, Stdio};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+use tokio::process::Command;
+use tokio::sync::{Mutex, mpsc};
+use zbus::Variant;
+use zbus::object_server::SignalEmitter;
+use zbus::{Connection, fdo, interface, message::Header, proxy};
+
+const PACMAN: &str = "/usr/bin/pacman";
+const PACMAN_LOCK: &str = "/var/lib/pacman/db.lck";
+/// Sin transacciones durante este tiempo, el helper se cierra (D-Bus lo vuelve a lanzar si hace falta).
+const IDLE_EXIT: Duration = Duration::from_secs(120);
+/// Líneas de salida que se guardan para el mensaje de error si pacman falla.
+const ERROR_TAIL: usize = 8;
+/// `CheckAuthorization`: permite que polkit pregunte al usuario (pida la contraseña).
+const POLKIT_ALLOW_USER_INTERACTION: u32 = 1;
+
+#[proxy(
+    interface = "org.freedesktop.PolicyKit1.Authority",
+    default_service = "org.freedesktop.PolicyKit1",
+    default_path = "/org/freedesktop/PolicyKit1/Authority"
+)]
+trait Authority {
+    fn check_authorization(
+        &self,
+        subject: &(&str, HashMap<&str, Variant<'_>>),
+        action_id: &str,
+        details: HashMap<&str, &str>,
+        flags: u32,
+        cancellation_id: &str,
+    ) -> zbus::Result<(bool, bool, HashMap<String, String>)>;
+}
+
+struct Helper {
+    /// Una transacción a la vez: pacman no admite más y así no se pisan.
+    busy: Arc<Mutex<()>>,
+    last_activity: Arc<std::sync::Mutex<Instant>>,
+}
+
+impl Helper {
+    fn touch(&self) {
+        if let Ok(mut last) = self.last_activity.lock() {
+            *last = Instant::now();
+        }
+    }
+
+    async fn authorize(&self, conn: &Connection, header: &Header<'_>) -> fdo::Result<()> {
+        let sender = header
+            .sender()
+            .ok_or_else(|| fdo::Error::AccessDenied("llamada sin remitente".into()))?;
+        let authority = AuthorityProxy::new(conn)
+            .await
+            .map_err(|err| fdo::Error::Failed(format!("polkit no responde: {err}")))?;
+        let subject = (
+            "system-bus-name",
+            HashMap::from([("name", Variant::from(sender.as_str()))]),
+        );
+        let (authorized, _, _) = authority
+            .check_authorization(
+                &subject,
+                POLKIT_ACTION,
+                HashMap::new(),
+                POLKIT_ALLOW_USER_INTERACTION,
+                "",
+            )
+            .await
+            .map_err(|err| fdo::Error::Failed(format!("polkit: {err}")))?;
+        if authorized {
+            Ok(())
+        } else {
+            Err(fdo::Error::AccessDenied(
+                "no autorizado (contraseña cancelada o sin agente de polkit en la sesión)".into(),
+            ))
+        }
+    }
+
+    async fn run(
+        &self,
+        conn: &Connection,
+        header: &Header<'_>,
+        emitter: &SignalEmitter<'_>,
+        op: Op,
+        allow_removals: bool,
+    ) -> fdo::Result<()> {
+        self.touch();
+        // Validar antes de pedir la contraseña: una petición inválida no debe molestar al usuario.
+        let args = ops::pacman_args(&op, allow_removals)
+            .map_err(|err| fdo::Error::InvalidArgs(err.to_string()))?;
+        self.authorize(conn, header).await?;
+
+        let _guard = self
+            .busy
+            .try_lock()
+            .map_err(|_| fdo::Error::Failed("ya hay una transacción en curso".into()))?;
+        if std::path::Path::new(PACMAN_LOCK).exists() {
+            return Err(fdo::Error::Failed(format!(
+                "pacman está ocupado ({PACMAN_LOCK} existe): espera a que termine la otra operación"
+            )));
+        }
+        if let Op::InstallFiles { paths } = &op {
+            ops::check_files_exist(paths)
+                .map_err(|err| fdo::Error::InvalidArgs(err.to_string()))?;
+        }
+
+        let result = run_pacman(&args, emitter).await;
+        self.touch();
+        result
+    }
+}
+
+async fn forward_lines<R: AsyncRead + Unpin>(reader: R, tx: mpsc::UnboundedSender<String>) {
+    let mut lines = BufReader::new(reader).lines();
+    while let Ok(Some(line)) = lines.next_line().await {
+        if tx.send(line).is_err() {
+            break;
+        }
+    }
+}
+
+async fn run_pacman(args: &[String], emitter: &SignalEmitter<'_>) -> fdo::Result<()> {
+    let mut child = Command::new(PACMAN)
+        .args(args)
+        .env_clear()
+        .env("PATH", "/usr/bin")
+        .env("LANG", "C.UTF-8")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(false)
+        .spawn()
+        .map_err(|err| fdo::Error::Failed(format!("no se pudo ejecutar pacman: {err}")))?;
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    if let Some(stdout) = child.stdout.take() {
+        tokio::spawn(forward_lines(stdout, tx.clone()));
+    }
+    if let Some(stderr) = child.stderr.take() {
+        tokio::spawn(forward_lines(stderr, tx.clone()));
+    }
+    drop(tx);
+
+    let mut tail: Vec<String> = Vec::with_capacity(ERROR_TAIL);
+    while let Some(line) = rx.recv().await {
+        if let Some(percent) = progress_from_line(&line) {
+            let _ = Helper::progress(emitter, percent).await;
+        }
+        let _ = Helper::log(emitter, &line).await;
+        if tail.len() == ERROR_TAIL {
+            tail.remove(0);
+        }
+        tail.push(line);
+    }
+
+    let status = child
+        .wait()
+        .await
+        .map_err(|err| fdo::Error::Failed(format!("pacman: {err}")))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(fdo::Error::Failed(format!(
+            "pacman terminó con {status}:\n{}",
+            tail.join("\n")
+        )))
+    }
+}
+
+#[interface(name = "org.gekko.Bauh1.Transactions")]
+impl Helper {
+    /// `pacman -S --needed -- <names>`.
+    async fn install(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] conn: &Connection,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+        names: Vec<String>,
+        allow_removals: bool,
+    ) -> fdo::Result<()> {
+        self.run(
+            conn,
+            &header,
+            &emitter,
+            Op::Install { names },
+            allow_removals,
+        )
+        .await
+    }
+
+    /// `pacman -R -- <names>`.
+    async fn remove(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] conn: &Connection,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+        names: Vec<String>,
+    ) -> fdo::Result<()> {
+        self.run(conn, &header, &emitter, Op::Remove { names }, false)
+            .await
+    }
+
+    /// `pacman -Syu [--ignore <ignore>]`.
+    async fn sys_upgrade(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] conn: &Connection,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+        ignore: Vec<String>,
+        allow_removals: bool,
+    ) -> fdo::Result<()> {
+        self.run(
+            conn,
+            &header,
+            &emitter,
+            Op::SysUpgrade { ignore },
+            allow_removals,
+        )
+        .await
+    }
+
+    /// `pacman -U -- <paths>` (paquetes construidos del AUR).
+    async fn install_files(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] conn: &Connection,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+        paths: Vec<String>,
+        allow_removals: bool,
+    ) -> fdo::Result<()> {
+        self.run(
+            conn,
+            &header,
+            &emitter,
+            Op::InstallFiles { paths },
+            allow_removals,
+        )
+        .await
+    }
+
+    /// Una línea de la salida de pacman.
+    #[zbus(signal)]
+    async fn log(emitter: &SignalEmitter<'_>, line: &str) -> zbus::Result<()>;
+
+    /// Avance de la transacción, 0–100.
+    #[zbus(signal)]
+    async fn progress(emitter: &SignalEmitter<'_>, percent: u8) -> zbus::Result<()>;
+}
+
+fn running_as_root() -> bool {
+    std::fs::metadata("/proc/self").is_ok_and(|meta| meta.uid() == 0)
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    if !running_as_root() {
+        eprintln!("gekko-bauh-helper debe ejecutarse como root (lo lanza D-Bus)");
+        return ExitCode::FAILURE;
+    }
+    let last_activity = Arc::new(std::sync::Mutex::new(Instant::now()));
+    let busy = Arc::new(Mutex::new(()));
+    let helper = Helper {
+        busy: Arc::clone(&busy),
+        last_activity: Arc::clone(&last_activity),
+    };
+    // La conexión tiene que seguir viva mientras el helper atiende llamadas.
+    let _conn = match zbus::connection::Builder::system()
+        .name(BUS_NAME)
+        .serve_at(OBJECT_PATH, helper)
+        .build()
+        .await
+    {
+        Ok(conn) => conn,
+        Err(err) => {
+            eprintln!("no se pudo registrar {BUS_NAME} en el bus de sistema: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    loop {
+        tokio::time::sleep(Duration::from_secs(15)).await;
+        let idle = last_activity
+            .lock()
+            .map(|last| last.elapsed())
+            .unwrap_or(IDLE_EXIT);
+        if idle >= IDLE_EXIT && busy.try_lock().is_ok() {
+            return ExitCode::SUCCESS;
+        }
+    }
+}

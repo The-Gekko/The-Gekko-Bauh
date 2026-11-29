@@ -1,0 +1,22 @@
+[package]
+name = "gekko-helper"
+description = "Servicio root de gekko-bauh: ejecuta transacciones de pacman autorizadas por polkit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "gekko-bauh-helper"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { workspace = true, features = ["process", "io-util", "signal"] }
+zbus = { version = "6", default-features = false, features = ["tokio", "proxy", "service"] }
+
+[lints]
+workspace = true

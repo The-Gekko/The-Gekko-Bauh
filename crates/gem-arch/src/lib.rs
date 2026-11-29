@@ -3,20 +3,25 @@
 //! Fase 1: solo lectura. Instalar, desinstalar y actualizar llegan en la fase 2 con el helper root.
 
 mod db;
+mod helper_client;
 mod history;
 mod ignored;
+mod plan;
 
 use async_trait::async_trait;
 use db::{DbError, DbResult, LocalPkg, RepoPkg};
 use gekko_core::{
-    Error, Gem, GemId, HistoryEntry, InfoField, MessageLevel, Package, PackageId, PackageInfo,
-    PackageKind, PackageUpdate, Query, Result, SearchResult, TaskContext,
+    ConfirmOption, Error, Gem, GemId, HistoryEntry, InfoField, MessageLevel, Package, PackageId,
+    PackageInfo, PackageKind, PackageUpdate, Query, Result, SearchResult, TaskContext,
 };
 use pacmanconf::Config;
 use raur::Raur;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+
+use helper_client::Call;
+use plan::{Plan, Request};
 
 /// Origen de los paquetes foráneos que están en el AUR.
 pub const ORIGIN_AUR: &str = "aur";
@@ -217,6 +222,47 @@ fn field(key: &str, value: impl Into<String>) -> InfoField {
     }
 }
 
+/// Opciones del diálogo de confirmación a partir del plan. Con `selectable_upgrades`, las
+/// actualizaciones de paquetes ya instalados se pueden desmarcar (quedan fuera con `--ignore`);
+/// lo nuevo (dependencias) y lo que se quita va bloqueado: pacman lo necesita así.
+fn plan_options(plan: &Plan, selectable_upgrades: bool) -> Vec<ConfirmOption> {
+    let mut options: Vec<ConfirmOption> = plan
+        .install
+        .iter()
+        .map(|pkg| {
+            let upgrade = pkg.installed.is_some();
+            ConfirmOption {
+                detail: Some(match &pkg.installed {
+                    Some(from) => format!("{from} → {}", pkg.version),
+                    None => pkg.version.clone(),
+                }),
+                description: pkg.repo.clone(),
+                selected: true,
+                locked: !(selectable_upgrades && upgrade),
+                ..ConfirmOption::new(pkg.name.clone(), pkg.name.clone())
+            }
+        })
+        .collect();
+    options.extend(plan.remove.iter().map(|pkg| ConfirmOption {
+        detail: Some("se quitará".into()),
+        description: Some(format!("{} (instalado)", pkg.version)),
+        selected: true,
+        locked: true,
+        ..ConfirmOption::new(format!("remove:{}", pkg.name), pkg.name.clone())
+    }));
+    options
+}
+
+fn is_foreign(id: &PackageId) -> bool {
+    id.origin == ORIGIN_AUR || id.origin == ORIGIN_LOCAL
+}
+
+fn aur_not_yet() -> Error {
+    Error::Unsupported(
+        "instalar y actualizar paquetes del AUR llega en la siguiente parte de la fase 2".into(),
+    )
+}
+
 fn not_in_phase_1(action: &str) -> Error {
     Error::Other(format!("{action} paquetes de Arch llega en la fase 2"))
 }
@@ -341,16 +387,149 @@ impl Gem for ArchGem {
         Ok(compute_updates(&locals, &aur, &ignored))
     }
 
-    async fn install(&self, _id: &PackageId, _ctx: &TaskContext) -> Result<()> {
-        Err(not_in_phase_1("Instalar"))
+    async fn install(&self, id: &PackageId, ctx: &TaskContext) -> Result<()> {
+        if is_foreign(id) {
+            return Err(aur_not_yet());
+        }
+        ctx.status("Calculando dependencias");
+        let names = vec![id.name.clone()];
+        let targets = names.clone();
+        // `pacman -S` no sincroniza: el plan se calcula sobre las mismas bases que usará.
+        let plan = self
+            .blocking(move |conf| {
+                let mut handle = db::system_handle(&conf)?;
+                plan::compute(&mut handle, Request::Install(&targets))
+            })
+            .await?;
+        let allow_removals = !plan.remove.is_empty();
+        if plan.install.len() > 1 || allow_removals {
+            let answer = ctx
+                .confirm(
+                    "Confirmar instalación",
+                    format!("Para instalar {} también cambian estos paquetes:", id.name),
+                    plan_options(&plan, false),
+                    true,
+                )
+                .await?;
+            if !answer.accepted {
+                return Err(Error::Cancelled);
+            }
+        }
+        helper_client::run(
+            Call::Install {
+                names: &names,
+                allow_removals,
+            },
+            ctx,
+        )
+        .await
     }
 
-    async fn uninstall(&self, _id: &PackageId, _ctx: &TaskContext) -> Result<()> {
-        Err(not_in_phase_1("Desinstalar"))
+    async fn uninstall(&self, id: &PackageId, ctx: &TaskContext) -> Result<()> {
+        ctx.status("Comprobando dependencias");
+        let names = vec![id.name.clone()];
+        let targets = names.clone();
+        let plan = self
+            .blocking(move |conf| {
+                let mut handle = db::system_handle(&conf)?;
+                plan::compute(&mut handle, Request::Remove(&targets))
+            })
+            .await?;
+        let answer = ctx
+            .confirm(
+                "Desinstalar",
+                format!("¿Seguro que quieres desinstalar {}?", id.name),
+                if plan.remove.len() > 1 {
+                    plan_options(&plan, false)
+                } else {
+                    Vec::new()
+                },
+                true,
+            )
+            .await?;
+        if !answer.accepted {
+            return Err(Error::Cancelled);
+        }
+        helper_client::run(Call::Remove { names: &names }, ctx).await
     }
 
-    async fn upgrade(&self, _ids: &[PackageId], _ctx: &TaskContext) -> Result<()> {
-        Err(not_in_phase_1("Actualizar"))
+    async fn upgrade(&self, ids: &[PackageId], ctx: &TaskContext) -> Result<()> {
+        let (foreign, repo): (Vec<&PackageId>, Vec<&PackageId>) =
+            ids.iter().partition(|id| is_foreign(id));
+        if !foreign.is_empty() {
+            let names: Vec<&str> = foreign.iter().map(|id| id.name.as_str()).collect();
+            ctx.message(
+                MessageLevel::Warning,
+                "AUR",
+                format!(
+                    "todavía no se actualizan paquetes del AUR; se omiten: {}",
+                    names.join(", ")
+                ),
+            );
+        }
+        if repo.is_empty() {
+            return if foreign.is_empty() {
+                Ok(())
+            } else {
+                Err(aur_not_yet())
+            };
+        }
+
+        // `-Syu` es la única forma segura de actualizar en Arch: lo no elegido se deja fuera con
+        // `--ignore`. El plan se calcula sobre la copia fresca, que es lo que verá pacman tras sincronizar.
+        ctx.status("Calculando la actualización");
+        let selected: HashSet<String> = repo.iter().map(|id| id.name.clone()).collect();
+        let own_ignored = self.ignored_names(ctx);
+        let cache_dir = self.cache_dir.clone();
+        let (plan, mut ignore) = self
+            .blocking(move |conf| {
+                let mut handle = db::fresh_handle(&conf, &cache_dir, SYNC_MAX_AGE)?;
+                let locals = db::local_packages(&handle);
+                let mut ignore: Vec<String> = locals
+                    .iter()
+                    .filter(|l| {
+                        l.repo_version
+                            .as_ref()
+                            .is_some_and(|v| is_newer(v, &l.version))
+                    })
+                    .map(|l| l.name.clone())
+                    .filter(|name| !selected.contains(name) || own_ignored.contains(name))
+                    .collect();
+                ignore.sort();
+                let plan = plan::compute(&mut handle, Request::SysUpgrade { ignore: &ignore })?;
+                Ok((plan, ignore))
+            })
+            .await?;
+        if plan.is_empty() {
+            ctx.message(MessageLevel::Info, "pacman", "no hay nada que actualizar");
+            return Ok(());
+        }
+
+        let answer = ctx
+            .confirm(
+                "Actualizar paquetes",
+                "Revisa lo que se va a actualizar. Lo que desmarques se queda en su versión actual.",
+                plan_options(&plan, true),
+                true,
+            )
+            .await?;
+        if !answer.accepted {
+            return Err(Error::Cancelled);
+        }
+        ignore.extend(
+            plan.install
+                .iter()
+                .filter(|p| p.installed.is_some() && !answer.selected.contains(&p.name))
+                .map(|p| p.name.clone()),
+        );
+        helper_client::run(
+            Call::SysUpgrade {
+                ignore: &ignore,
+                allow_removals: !plan.remove.is_empty(),
+            },
+            ctx,
+        )
+        .await
     }
 
     async fn info(&self, id: &PackageId) -> Result<PackageInfo> {
@@ -534,6 +713,37 @@ mod tests {
         let own = local_to_package(local("mi-paquete", "1.0-1", None), &aur, false);
         assert_eq!(own.id.origin, ORIGIN_LOCAL);
         assert!(!own.has_update());
+    }
+
+    #[test]
+    fn plan_options_lock_new_deps_and_removals() {
+        let pkg = |name: &str, version: &str, installed: Option<&str>| plan::PlanPkg {
+            name: name.into(),
+            version: version.into(),
+            repo: Some("extra".into()),
+            installed: installed.map(Into::into),
+        };
+        let plan = Plan {
+            install: vec![
+                pkg("firefox", "133.0.3-1", Some("133.0-1")),
+                pkg("nss", "3.107-1", None),
+            ],
+            remove: vec![plan::PlanPkg {
+                repo: None,
+                ..pkg("python-legacy", "1.0-1", Some("1.0-1"))
+            }],
+        };
+        let upgrade = plan_options(&plan, true);
+        assert_eq!(upgrade.len(), 3);
+        assert!(!upgrade[0].locked, "una actualización se puede desmarcar");
+        assert_eq!(upgrade[0].detail.as_deref(), Some("133.0-1 → 133.0.3-1"));
+        assert!(upgrade[1].locked, "una dependencia nueva no");
+        assert!(upgrade[2].locked && upgrade[2].id == "remove:python-legacy");
+        assert!(
+            plan_options(&plan, false)
+                .iter()
+                .all(|o| o.locked && o.selected)
+        );
     }
 
     #[test]

@@ -15,6 +15,9 @@ alpm = "5"
 alpm-utils = "5"
 pacmanconf = "3"
 raur = "8"
+gekko-helper.workspace = true
+zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] }
+futures-util = { version = "0.3", default-features = false }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

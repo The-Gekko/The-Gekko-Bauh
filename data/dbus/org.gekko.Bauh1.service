@@ -1,0 +1,6 @@
+# Se instala en /usr/share/dbus-1/system-services/. D-Bus lanza el helper como root la primera vez
+# que alguien llama a org.gekko.Bauh1, y el helper se cierra solo tras 2 minutos sin trabajo.
+[D-BUS Service]
+Name=org.gekko.Bauh1
+Exec=/usr/lib/gekko-bauh/gekko-bauh-helper
+User=root
