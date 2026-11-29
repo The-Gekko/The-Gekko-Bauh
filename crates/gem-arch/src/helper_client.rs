@@ -15,10 +15,15 @@ use zbus::{Connection, proxy};
     default_path = "/org/gekko/Bauh1"
 )]
 trait Transactions {
-    fn install(&self, names: &[String], allow_removals: bool) -> zbus::Result<()>;
+    fn install(&self, names: &[String], as_deps: bool, allow_removals: bool) -> zbus::Result<()>;
     fn remove(&self, names: &[String]) -> zbus::Result<()>;
     fn sys_upgrade(&self, ignore: &[String], allow_removals: bool) -> zbus::Result<()>;
-    fn install_files(&self, paths: &[String], allow_removals: bool) -> zbus::Result<()>;
+    fn install_files(
+        &self,
+        paths: &[String],
+        as_deps: bool,
+        allow_removals: bool,
+    ) -> zbus::Result<()>;
 
     #[zbus(signal)]
     fn log(&self, line: String) -> zbus::Result<()>;
@@ -30,7 +35,12 @@ trait Transactions {
 pub enum Call<'a> {
     Install {
         names: &'a [String],
+        as_deps: bool,
         allow_removals: bool,
+    },
+    InstallFiles {
+        paths: &'a [String],
+        as_deps: bool,
     },
     Remove {
         names: &'a [String],
@@ -107,8 +117,10 @@ pub async fn run(call: Call<'_>, ctx: &TaskContext) -> Result<()> {
     let result = match call {
         Call::Install {
             names,
+            as_deps,
             allow_removals,
-        } => proxy.install(names, allow_removals).await,
+        } => proxy.install(names, as_deps, allow_removals).await,
+        Call::InstallFiles { paths, as_deps } => proxy.install_files(paths, as_deps, false).await,
         Call::Remove { names } => proxy.remove(names).await,
         Call::SysUpgrade {
             ignore,

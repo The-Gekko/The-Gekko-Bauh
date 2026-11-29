@@ -106,7 +106,7 @@ impl Helper {
                 "pacman está ocupado ({PACMAN_LOCK} existe): espera a que termine la otra operación"
             )));
         }
-        if let Op::InstallFiles { paths } = &op {
+        if let Op::InstallFiles { paths, .. } = &op {
             ops::check_files_exist(paths)
                 .map_err(|err| fdo::Error::InvalidArgs(err.to_string()))?;
         }
@@ -176,20 +176,21 @@ async fn run_pacman(args: &[String], emitter: &SignalEmitter<'_>) -> fdo::Result
 
 #[interface(name = "org.gekko.Bauh1.Transactions")]
 impl Helper {
-    /// `pacman -S --needed -- <names>`.
+    /// `pacman -S --needed [--asdeps] -- <names>`.
     async fn install(
         &self,
         #[zbus(header)] header: Header<'_>,
         #[zbus(connection)] conn: &Connection,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
         names: Vec<String>,
+        as_deps: bool,
         allow_removals: bool,
     ) -> fdo::Result<()> {
         self.run(
             conn,
             &header,
             &emitter,
-            Op::Install { names },
+            Op::Install { names, as_deps },
             allow_removals,
         )
         .await
@@ -226,20 +227,21 @@ impl Helper {
         .await
     }
 
-    /// `pacman -U -- <paths>` (paquetes construidos del AUR).
+    /// `pacman -U [--asdeps] -- <paths>` (paquetes construidos del AUR).
     async fn install_files(
         &self,
         #[zbus(header)] header: Header<'_>,
         #[zbus(connection)] conn: &Connection,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
         paths: Vec<String>,
+        as_deps: bool,
         allow_removals: bool,
     ) -> fdo::Result<()> {
         self.run(
             conn,
             &header,
             &emitter,
-            Op::InstallFiles { paths },
+            Op::InstallFiles { paths, as_deps },
             allow_removals,
         )
         .await

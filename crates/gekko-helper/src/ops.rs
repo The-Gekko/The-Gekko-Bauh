@@ -23,13 +23,14 @@ const ASK_CONFLICT_PKG: u32 = 1 << 2;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Op {
     /// `pacman -S --needed`: instala desde los repos con las bases de sync actuales del sistema.
-    Install { names: Vec<String> },
+    /// Con `as_deps`, marca lo instalado como dependencia (`--asdeps`).
+    Install { names: Vec<String>, as_deps: bool },
     /// `pacman -R`.
     Remove { names: Vec<String> },
     /// `pacman -Syu`, opcionalmente con `--ignore` para dejar fuera paquetes no elegidos.
     SysUpgrade { ignore: Vec<String> },
-    /// `pacman -U`: paquetes ya construidos (AUR), con ruta absoluta.
-    InstallFiles { paths: Vec<String> },
+    /// `pacman -U`: paquetes ya construidos (AUR), con ruta absoluta. Con `as_deps`, `--asdeps`.
+    InstallFiles { paths: Vec<String>, as_deps: bool },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,10 +116,14 @@ fn check_count(targets: &[String], allow_empty: bool) -> Result<(), OpError> {
 /// Argumentos para `/usr/bin/pacman` (sin el propio ejecutable).
 pub fn pacman_args(op: &Op, allow_removals: bool) -> Result<Vec<String>, OpError> {
     let mut args: Vec<String> = match op {
-        Op::Install { names } => {
+        Op::Install { names, as_deps } => {
             check_count(names, false)?;
             names.iter().try_for_each(|n| validate_name(n))?;
-            vec!["-S".into(), "--needed".into()]
+            let mut args = vec!["-S".to_string(), "--needed".to_string()];
+            if *as_deps {
+                args.push("--asdeps".into());
+            }
+            args
         }
         Op::Remove { names } => {
             check_count(names, false)?;
@@ -135,10 +140,14 @@ pub fn pacman_args(op: &Op, allow_removals: bool) -> Result<Vec<String>, OpError
             }
             args
         }
-        Op::InstallFiles { paths } => {
+        Op::InstallFiles { paths, as_deps } => {
             check_count(paths, false)?;
             paths.iter().try_for_each(|p| validate_path(p))?;
-            vec!["-U".into()]
+            let mut args = vec!["-U".to_string()];
+            if *as_deps {
+                args.push("--asdeps".into());
+            }
+            args
         }
     };
 
@@ -149,11 +158,11 @@ pub fn pacman_args(op: &Op, allow_removals: bool) -> Result<Vec<String>, OpError
     }
 
     match op {
-        Op::Install { names } | Op::Remove { names } => {
+        Op::Install { names, .. } | Op::Remove { names } => {
             args.push("--".into());
             args.extend(names.iter().cloned());
         }
-        Op::InstallFiles { paths } => {
+        Op::InstallFiles { paths, .. } => {
             args.push("--".into());
             args.extend(paths.iter().cloned());
         }
@@ -210,6 +219,7 @@ mod tests {
         let args = pacman_args(
             &Op::Install {
                 names: names(&["firefox", "gimp"]),
+                as_deps: false,
             },
             false,
         )
@@ -228,6 +238,28 @@ mod tests {
                 "gimp"
             ]
         );
+    }
+
+    #[test]
+    fn as_deps_marks_dependencies() {
+        let repo = pacman_args(
+            &Op::Install {
+                names: names(&["go"]),
+                as_deps: true,
+            },
+            false,
+        )
+        .unwrap();
+        assert_eq!(&repo[..3], ["-S", "--needed", "--asdeps"]);
+        let built = pacman_args(
+            &Op::InstallFiles {
+                paths: names(&["/tmp/aur/x-1-1-x86_64.pkg.tar.zst"]),
+                as_deps: true,
+            },
+            false,
+        )
+        .unwrap();
+        assert_eq!(&built[..2], ["-U", "--asdeps"]);
     }
 
     #[test]
@@ -272,7 +304,13 @@ mod tests {
     #[test]
     fn empty_and_oversized_requests_are_rejected() {
         assert_eq!(
-            pacman_args(&Op::Install { names: vec![] }, false),
+            pacman_args(
+                &Op::Install {
+                    names: vec![],
+                    as_deps: false
+                },
+                false
+            ),
             Err(OpError::NoTargets)
         );
         let many: Vec<String> = (0..=MAX_TARGETS).map(|i| format!("p{i}")).collect();

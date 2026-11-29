@@ -2,6 +2,7 @@
 //!
 //! Fase 1: solo lectura. Instalar, desinstalar y actualizar llegan en la fase 2 con el helper root.
 
+mod aur;
 mod db;
 mod helper_client;
 mod history;
@@ -82,6 +83,249 @@ impl ArchGem {
                 HashMap::new()
             }
         }
+    }
+
+    /// `-Syu` sobre los paquetes de repos elegidos (los demás, con `--ignore`).
+    async fn upgrade_repos(&self, repo: &[&PackageId], ctx: &TaskContext) -> Result<()> {
+        // `-Syu` es la única forma segura de actualizar en Arch: lo no elegido se deja fuera con
+        // `--ignore`. El plan se calcula sobre la copia fresca, que es lo que verá pacman tras sincronizar.
+        ctx.status("Calculando la actualización");
+        let selected: HashSet<String> = repo.iter().map(|id| id.name.clone()).collect();
+        let own_ignored = self.ignored_names(ctx);
+        let cache_dir = self.cache_dir.clone();
+        let (plan, mut ignore) = self
+            .blocking(move |conf| {
+                let mut handle = db::fresh_handle(&conf, &cache_dir, SYNC_MAX_AGE)?;
+                let locals = db::local_packages(&handle);
+                let mut ignore: Vec<String> = locals
+                    .iter()
+                    .filter(|l| {
+                        l.repo_version
+                            .as_ref()
+                            .is_some_and(|v| is_newer(v, &l.version))
+                    })
+                    .map(|l| l.name.clone())
+                    .filter(|name| !selected.contains(name) || own_ignored.contains(name))
+                    .collect();
+                ignore.sort();
+                let plan = plan::compute(&mut handle, Request::SysUpgrade { ignore: &ignore })?;
+                Ok((plan, ignore))
+            })
+            .await?;
+        if plan.is_empty() {
+            ctx.message(MessageLevel::Info, "pacman", "no hay nada que actualizar");
+            return Ok(());
+        }
+
+        let answer = ctx
+            .confirm(
+                "Actualizar paquetes",
+                "Revisa lo que se va a actualizar. Lo que desmarques se queda en su versión actual.",
+                plan_options(&plan, true),
+                true,
+            )
+            .await?;
+        if !answer.accepted {
+            return Err(Error::Cancelled);
+        }
+        ignore.extend(
+            plan.install
+                .iter()
+                .filter(|p| p.installed.is_some() && !answer.selected.contains(&p.name))
+                .map(|p| p.name.clone()),
+        );
+        helper_client::run(
+            Call::SysUpgrade {
+                ignore: &ignore,
+                allow_removals: !plan.remove.is_empty(),
+            },
+            ctx,
+        )
+        .await
+    }
+
+    /// Si faltan las herramientas para compilar del AUR, ofrece instalarlas con el helper.
+    async fn ensure_build_tools(&self, ctx: &TaskContext) -> Result<()> {
+        let missing: Vec<String> = [
+            ("fakeroot", "base-devel"),
+            ("makepkg", "base-devel"),
+            ("git", "git"),
+        ]
+        .into_iter()
+        .filter(|(bin, _)| !std::path::Path::new("/usr/bin").join(bin).exists())
+        .map(|(_, pkg)| pkg.to_string())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let options = missing
+            .iter()
+            .map(|name| ConfirmOption {
+                selected: true,
+                locked: true,
+                description: Some("repositorios".into()),
+                ..ConfirmOption::new(format!("repo:{name}"), name.clone())
+            })
+            .collect();
+        let answer = ctx
+            .confirm(
+                "Faltan herramientas para compilar",
+                "Para instalar paquetes del AUR hay que compilarlos, y para eso hace falta instalar:",
+                options,
+                true,
+            )
+            .await?;
+        if !answer.accepted {
+            return Err(Error::Cancelled);
+        }
+        helper_client::run(
+            Call::Install {
+                names: &missing,
+                as_deps: false,
+                allow_removals: false,
+            },
+            ctx,
+        )
+        .await
+    }
+
+    /// Instala o actualiza `targets` del AUR:
+    /// 1. resuelve dependencias;
+    /// 2. confirma el resumen;
+    /// 3. descarga y deja revisar cada PKGBUILD;
+    /// 4. instala las dependencias de los repos;
+    /// 5. compila e instala cada base, en orden.
+    async fn aur_transaction(&self, targets: Vec<String>, ctx: &TaskContext) -> Result<()> {
+        self.ensure_build_tools(ctx).await?;
+
+        ctx.status("Resolviendo dependencias del AUR");
+        let aur = self.aur.clone();
+        let runtime = tokio::runtime::Handle::current();
+        let wanted = targets.clone();
+        let plan = self
+            .blocking(move |conf| {
+                let handle = db::system_handle(&conf)?;
+                let mut env = aur::SystemEnv {
+                    handle: &handle,
+                    aur,
+                    runtime,
+                };
+                aur::resolve::resolve(&wanted, &mut env).map_err(|err| DbError(err.to_string()))
+            })
+            .await?;
+
+        let mut options: Vec<ConfirmOption> = plan
+            .repo_deps
+            .iter()
+            .map(|name| ConfirmOption {
+                selected: true,
+                locked: true,
+                description: Some("dependencia de los repositorios".into()),
+                ..ConfirmOption::new(format!("repo:{name}"), name.clone())
+            })
+            .collect();
+        options.extend(plan.steps.iter().map(|step| {
+            let mut pkgs = step.explicit.clone();
+            pkgs.extend(step.deps.iter().cloned());
+            ConfirmOption {
+                selected: true,
+                locked: true,
+                detail: Some(step.version.clone()),
+                description: Some(format!("AUR, se compila: {}", pkgs.join(", "))),
+                ..ConfirmOption::new(format!("aur:{}", step.base), step.base.clone())
+            }
+        }));
+        let answer = ctx
+            .confirm(
+                "Instalar desde el AUR",
+                format!(
+                    "Para {} hay que compilar {} paquete(s) del AUR. Antes de compilar podrás revisar cada PKGBUILD.",
+                    targets.join(", "),
+                    plan.steps.len()
+                ),
+                options,
+                true,
+            )
+            .await?;
+        if !answer.accepted {
+            return Err(Error::Cancelled);
+        }
+
+        let root = aur::build::aur_root();
+        let mut dirs = Vec::with_capacity(plan.steps.len());
+        for step in &plan.steps {
+            ctx.check_cancelled()?;
+            ctx.status(format!("Descargando {} del AUR", step.base));
+            let dir = aur::build::fetch(&root, &step.base, ctx).await?;
+            let pkgbuild = aur::build::read_pkgbuild(&dir)?;
+            let review = ctx
+                .confirm(
+                    format!("Revisa el PKGBUILD de {}", step.base),
+                    pkgbuild,
+                    Vec::new(),
+                    false,
+                )
+                .await?;
+            if !review.accepted {
+                return Err(Error::Cancelled);
+            }
+            dirs.push(dir);
+        }
+
+        if !plan.repo_deps.is_empty() {
+            ctx.status("Instalando dependencias de los repositorios");
+            let names: Vec<String> = plan.repo_deps.iter().cloned().collect();
+            helper_client::run(
+                Call::Install {
+                    names: &names,
+                    as_deps: true,
+                    allow_removals: false,
+                },
+                ctx,
+            )
+            .await?;
+        }
+
+        for (step, dir) in plan.steps.iter().zip(&dirs) {
+            ctx.check_cancelled()?;
+            ctx.status(format!("Compilando {}", step.base));
+            ctx.progress(None);
+            aur::build::build(dir, ctx).await?;
+            let files = aur::build::package_files(dir).await?;
+            let deps = aur::build::pick_files(&files, &step.deps);
+            let explicit = aur::build::pick_files(&files, &step.explicit);
+            if deps.len() != step.deps.len() || explicit.len() != step.explicit.len() {
+                return Err(Error::Other(format!(
+                    "makepkg no generó todos los paquetes de {}: {}",
+                    step.base,
+                    files.join(", ")
+                )));
+            }
+            ctx.status(format!("Instalando {}", step.base));
+            if !deps.is_empty() {
+                helper_client::run(
+                    Call::InstallFiles {
+                        paths: &deps,
+                        as_deps: true,
+                    },
+                    ctx,
+                )
+                .await?;
+            }
+            if !explicit.is_empty() {
+                helper_client::run(
+                    Call::InstallFiles {
+                        paths: &explicit,
+                        as_deps: false,
+                    },
+                    ctx,
+                )
+                .await?;
+            }
+        }
+        Ok(())
     }
 
     /// `IgnorePkg` de `pacman.conf` más la lista propia de gekko-bauh. Si la lista no se puede leer
@@ -257,12 +501,6 @@ fn is_foreign(id: &PackageId) -> bool {
     id.origin == ORIGIN_AUR || id.origin == ORIGIN_LOCAL
 }
 
-fn aur_not_yet() -> Error {
-    Error::Unsupported(
-        "instalar y actualizar paquetes del AUR llega en la siguiente parte de la fase 2".into(),
-    )
-}
-
 fn not_in_phase_1(action: &str) -> Error {
     Error::Other(format!("{action} paquetes de Arch llega en la fase 2"))
 }
@@ -388,8 +626,14 @@ impl Gem for ArchGem {
     }
 
     async fn install(&self, id: &PackageId, ctx: &TaskContext) -> Result<()> {
-        if is_foreign(id) {
-            return Err(aur_not_yet());
+        if id.origin == ORIGIN_AUR {
+            return self.aur_transaction(vec![id.name.clone()], ctx).await;
+        }
+        if id.origin == ORIGIN_LOCAL {
+            return Err(Error::Unsupported(format!(
+                "{} no está en ningún repositorio ni en el AUR",
+                id.name
+            )));
         }
         ctx.status("Calculando dependencias");
         let names = vec![id.name.clone()];
@@ -418,6 +662,7 @@ impl Gem for ArchGem {
         helper_client::run(
             Call::Install {
                 names: &names,
+                as_deps: false,
                 allow_removals,
             },
             ctx,
@@ -456,80 +701,34 @@ impl Gem for ArchGem {
     async fn upgrade(&self, ids: &[PackageId], ctx: &TaskContext) -> Result<()> {
         let (foreign, repo): (Vec<&PackageId>, Vec<&PackageId>) =
             ids.iter().partition(|id| is_foreign(id));
-        if !foreign.is_empty() {
-            let names: Vec<&str> = foreign.iter().map(|id| id.name.as_str()).collect();
+        let local_only: Vec<&str> = foreign
+            .iter()
+            .filter(|id| id.origin == ORIGIN_LOCAL)
+            .map(|id| id.name.as_str())
+            .collect();
+        if !local_only.is_empty() {
             ctx.message(
                 MessageLevel::Warning,
-                "AUR",
+                "arch",
                 format!(
-                    "todavía no se actualizan paquetes del AUR; se omiten: {}",
-                    names.join(", ")
+                    "no están en ningún repositorio ni en el AUR, se omiten: {}",
+                    local_only.join(", ")
                 ),
             );
         }
-        if repo.is_empty() {
-            return if foreign.is_empty() {
-                Ok(())
-            } else {
-                Err(aur_not_yet())
-            };
+        let aur_targets: Vec<String> = foreign
+            .iter()
+            .filter(|id| id.origin == ORIGIN_AUR)
+            .map(|id| id.name.clone())
+            .collect();
+        // Primero los repos (como yay): lo del AUR puede compilar contra lo recién actualizado.
+        if !repo.is_empty() {
+            self.upgrade_repos(&repo, ctx).await?;
         }
-
-        // `-Syu` es la única forma segura de actualizar en Arch: lo no elegido se deja fuera con
-        // `--ignore`. El plan se calcula sobre la copia fresca, que es lo que verá pacman tras sincronizar.
-        ctx.status("Calculando la actualización");
-        let selected: HashSet<String> = repo.iter().map(|id| id.name.clone()).collect();
-        let own_ignored = self.ignored_names(ctx);
-        let cache_dir = self.cache_dir.clone();
-        let (plan, mut ignore) = self
-            .blocking(move |conf| {
-                let mut handle = db::fresh_handle(&conf, &cache_dir, SYNC_MAX_AGE)?;
-                let locals = db::local_packages(&handle);
-                let mut ignore: Vec<String> = locals
-                    .iter()
-                    .filter(|l| {
-                        l.repo_version
-                            .as_ref()
-                            .is_some_and(|v| is_newer(v, &l.version))
-                    })
-                    .map(|l| l.name.clone())
-                    .filter(|name| !selected.contains(name) || own_ignored.contains(name))
-                    .collect();
-                ignore.sort();
-                let plan = plan::compute(&mut handle, Request::SysUpgrade { ignore: &ignore })?;
-                Ok((plan, ignore))
-            })
-            .await?;
-        if plan.is_empty() {
-            ctx.message(MessageLevel::Info, "pacman", "no hay nada que actualizar");
-            return Ok(());
+        if !aur_targets.is_empty() {
+            self.aur_transaction(aur_targets, ctx).await?;
         }
-
-        let answer = ctx
-            .confirm(
-                "Actualizar paquetes",
-                "Revisa lo que se va a actualizar. Lo que desmarques se queda en su versión actual.",
-                plan_options(&plan, true),
-                true,
-            )
-            .await?;
-        if !answer.accepted {
-            return Err(Error::Cancelled);
-        }
-        ignore.extend(
-            plan.install
-                .iter()
-                .filter(|p| p.installed.is_some() && !answer.selected.contains(&p.name))
-                .map(|p| p.name.clone()),
-        );
-        helper_client::run(
-            Call::SysUpgrade {
-                ignore: &ignore,
-                allow_removals: !plan.remove.is_empty(),
-            },
-            ctx,
-        )
-        .await
+        Ok(())
     }
 
     async fn info(&self, id: &PackageId) -> Result<PackageInfo> {
