@@ -5,7 +5,6 @@
 mod aur;
 mod db;
 mod downgrade;
-mod helper_client;
 mod history;
 mod ignored;
 mod plan;
@@ -22,7 +21,7 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-use helper_client::Call;
+use gekko_helper::client::{self as helper_client, Call};
 use plan::{Plan, Request};
 
 /// Origen de los paquetes foráneos que están en el AUR.

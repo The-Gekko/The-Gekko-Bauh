@@ -171,6 +171,37 @@ pub fn pacman_args(op: &Op, allow_removals: bool) -> Result<Vec<String>, OpError
     Ok(args)
 }
 
+/// Operaciones de `eopkg` (Solus). La desinstalación es siempre `rmf`: quita el paquete y las
+/// dependencias que quedan huérfanas, en orden (regla heredada de la versión Python).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EopkgOp {
+    /// `eopkg ur`: sincroniza el índice de los repositorios.
+    Sync,
+    /// `eopkg it -y`.
+    Install { names: Vec<String> },
+    /// `eopkg rmf -y`.
+    Remove { names: Vec<String> },
+    /// `eopkg up -y`: una sola transacción para todos (Solus solo admite actualizaciones completas
+    /// bien resueltas así).
+    Upgrade { names: Vec<String> },
+}
+
+/// Argumentos para `/usr/bin/eopkg`. `--no-color` solo quita el color; `-y` es lo que evita la
+/// pregunta «Do you want to continue?».
+pub fn eopkg_args(op: &EopkgOp) -> Result<Vec<String>, OpError> {
+    let (sub, names): (&str, &[String]) = match op {
+        EopkgOp::Sync => return Ok(vec!["ur".into(), "--no-color".into()]),
+        EopkgOp::Install { names } => ("it", names),
+        EopkgOp::Remove { names } => ("rmf", names),
+        EopkgOp::Upgrade { names } => ("up", names),
+    };
+    check_count(names, false)?;
+    names.iter().try_for_each(|n| validate_name(n))?;
+    let mut args: Vec<String> = [sub, "--no-color", "-y", "--"].map(String::from).to_vec();
+    args.extend(names.iter().cloned());
+    Ok(args)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -238,6 +269,39 @@ mod tests {
                 "gimp"
             ]
         );
+    }
+
+    #[test]
+    fn eopkg_commands_are_closed_and_validated() {
+        assert_eq!(eopkg_args(&EopkgOp::Sync).unwrap(), ["ur", "--no-color"]);
+        assert_eq!(
+            eopkg_args(&EopkgOp::Remove {
+                names: names(&["discord"])
+            })
+            .unwrap(),
+            ["rmf", "--no-color", "-y", "--", "discord"]
+        );
+        assert_eq!(
+            eopkg_args(&EopkgOp::Install {
+                names: names(&["vlc"])
+            })
+            .unwrap()[0],
+            "it"
+        );
+        assert_eq!(
+            eopkg_args(&EopkgOp::Upgrade {
+                names: names(&["vlc"])
+            })
+            .unwrap()[0],
+            "up"
+        );
+        assert!(
+            eopkg_args(&EopkgOp::Install {
+                names: names(&["--reinstall"])
+            })
+            .is_err()
+        );
+        assert!(eopkg_args(&EopkgOp::Upgrade { names: vec![] }).is_err());
     }
 
     #[test]

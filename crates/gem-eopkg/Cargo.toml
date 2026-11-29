@@ -1,0 +1,24 @@
+[package]
+name = "gem-eopkg"
+description = "Gem de eopkg (Solus) para gekko-bauh"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+gekko-core.workspace = true
+gekko-helper.workspace = true
+async-trait.workspace = true
+tokio = { workspace = true, features = ["process"] }
+regex = "1"
+sha1 = "0.10"
+zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] }
+futures-util = { version = "0.3", default-features = false }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

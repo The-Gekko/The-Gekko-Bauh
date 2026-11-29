@@ -1,7 +1,7 @@
 //! `gekko-bauh-helper`: lo arranca D-Bus como root cuando un cliente llama a `org.gekko.Bauh1`
 //! (ver `data/dbus/`), y termina solo tras un rato sin trabajo.
 
-use gekko_helper::ops::{self, Op};
+use gekko_helper::ops::{self, EopkgOp, Op};
 use gekko_helper::{BUS_NAME, OBJECT_PATH, POLKIT_ACTION, progress_from_line};
 use std::collections::HashMap;
 use std::os::unix::fs::MetadataExt;
@@ -16,6 +16,7 @@ use zbus::object_server::SignalEmitter;
 use zbus::{Connection, fdo, interface, message::Header, proxy};
 
 const PACMAN: &str = "/usr/bin/pacman";
+const EOPKG: &str = "/usr/bin/eopkg";
 const PACMAN_LOCK: &str = "/var/lib/pacman/db.lck";
 /// Sin transacciones durante este tiempo, el helper se cierra (D-Bus lo vuelve a lanzar si hace falta).
 const IDLE_EXIT: Duration = Duration::from_secs(120);
@@ -83,6 +84,7 @@ impl Helper {
         }
     }
 
+    /// Una operación de pacman.
     async fn run(
         &self,
         conn: &Connection,
@@ -91,27 +93,60 @@ impl Helper {
         op: Op,
         allow_removals: bool,
     ) -> fdo::Result<()> {
-        self.touch();
         // Validar antes de pedir la contraseña: una petición inválida no debe molestar al usuario.
         let args = ops::pacman_args(&op, allow_removals)
             .map_err(|err| fdo::Error::InvalidArgs(err.to_string()))?;
+        let files = match &op {
+            Op::InstallFiles { paths, .. } => paths.clone(),
+            _ => Vec::new(),
+        };
+        self.execute(conn, header, emitter, PACMAN, args, files)
+            .await
+    }
+
+    /// Una operación de eopkg.
+    async fn run_eopkg(
+        &self,
+        conn: &Connection,
+        header: &Header<'_>,
+        emitter: &SignalEmitter<'_>,
+        op: EopkgOp,
+    ) -> fdo::Result<()> {
+        let args = ops::eopkg_args(&op).map_err(|err| fdo::Error::InvalidArgs(err.to_string()))?;
+        self.execute(conn, header, emitter, EOPKG, args, Vec::new())
+            .await
+    }
+
+    /// Autoriza con polkit y ejecuta `binary` con `args` ya validados, una transacción a la vez.
+    async fn execute(
+        &self,
+        conn: &Connection,
+        header: &Header<'_>,
+        emitter: &SignalEmitter<'_>,
+        binary: &str,
+        args: Vec<String>,
+        files: Vec<String>,
+    ) -> fdo::Result<()> {
+        self.touch();
+        if !std::path::Path::new(binary).exists() {
+            return Err(fdo::Error::NotSupported(format!(
+                "{binary} no existe en este sistema"
+            )));
+        }
         self.authorize(conn, header).await?;
 
         let _guard = self
             .busy
             .try_lock()
             .map_err(|_| fdo::Error::Failed("ya hay una transacción en curso".into()))?;
-        if std::path::Path::new(PACMAN_LOCK).exists() {
+        if binary == PACMAN && std::path::Path::new(PACMAN_LOCK).exists() {
             return Err(fdo::Error::Failed(format!(
                 "pacman está ocupado ({PACMAN_LOCK} existe): espera a que termine la otra operación"
             )));
         }
-        if let Op::InstallFiles { paths, .. } = &op {
-            ops::check_files_exist(paths)
-                .map_err(|err| fdo::Error::InvalidArgs(err.to_string()))?;
-        }
+        ops::check_files_exist(&files).map_err(|err| fdo::Error::InvalidArgs(err.to_string()))?;
 
-        let result = run_pacman(&args, emitter).await;
+        let result = run_command(binary, &args, emitter).await;
         self.touch();
         result
     }
@@ -126,8 +161,12 @@ async fn forward_lines<R: AsyncRead + Unpin>(reader: R, tx: mpsc::UnboundedSende
     }
 }
 
-async fn run_pacman(args: &[String], emitter: &SignalEmitter<'_>) -> fdo::Result<()> {
-    let mut child = Command::new(PACMAN)
+async fn run_command(
+    binary: &str,
+    args: &[String],
+    emitter: &SignalEmitter<'_>,
+) -> fdo::Result<()> {
+    let mut child = Command::new(binary)
         .args(args)
         .env_clear()
         .env("PATH", "/usr/bin")
@@ -137,7 +176,7 @@ async fn run_pacman(args: &[String], emitter: &SignalEmitter<'_>) -> fdo::Result
         .stderr(Stdio::piped())
         .kill_on_drop(false)
         .spawn()
-        .map_err(|err| fdo::Error::Failed(format!("no se pudo ejecutar pacman: {err}")))?;
+        .map_err(|err| fdo::Error::Failed(format!("no se pudo ejecutar {binary}: {err}")))?;
 
     let (tx, mut rx) = mpsc::unbounded_channel();
     if let Some(stdout) = child.stdout.take() {
@@ -163,12 +202,12 @@ async fn run_pacman(args: &[String], emitter: &SignalEmitter<'_>) -> fdo::Result
     let status = child
         .wait()
         .await
-        .map_err(|err| fdo::Error::Failed(format!("pacman: {err}")))?;
+        .map_err(|err| fdo::Error::Failed(format!("{binary}: {err}")))?;
     if status.success() {
         Ok(())
     } else {
         Err(fdo::Error::Failed(format!(
-            "pacman terminó con {status}:\n{}",
+            "{binary} terminó con {status}:\n{}",
             tail.join("\n")
         )))
     }
@@ -247,7 +286,53 @@ impl Helper {
         .await
     }
 
-    /// Una línea de la salida de pacman.
+    /// `eopkg ur --no-color`.
+    async fn eopkg_sync(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] conn: &Connection,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> fdo::Result<()> {
+        self.run_eopkg(conn, &header, &emitter, EopkgOp::Sync).await
+    }
+
+    /// `eopkg it --no-color -y -- <names>`.
+    async fn eopkg_install(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] conn: &Connection,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+        names: Vec<String>,
+    ) -> fdo::Result<()> {
+        self.run_eopkg(conn, &header, &emitter, EopkgOp::Install { names })
+            .await
+    }
+
+    /// `eopkg rmf --no-color -y -- <names>` (paquete y huérfanas).
+    async fn eopkg_remove(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] conn: &Connection,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+        names: Vec<String>,
+    ) -> fdo::Result<()> {
+        self.run_eopkg(conn, &header, &emitter, EopkgOp::Remove { names })
+            .await
+    }
+
+    /// `eopkg up --no-color -y -- <names>`.
+    async fn eopkg_upgrade(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] conn: &Connection,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+        names: Vec<String>,
+    ) -> fdo::Result<()> {
+        self.run_eopkg(conn, &header, &emitter, EopkgOp::Upgrade { names })
+            .await
+    }
+
+    /// Una línea de la salida de pacman o eopkg.
     #[zbus(signal)]
     async fn log(emitter: &SignalEmitter<'_>, line: &str) -> zbus::Result<()>;
 

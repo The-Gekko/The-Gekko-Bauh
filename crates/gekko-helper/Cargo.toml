@@ -15,7 +15,9 @@ name = "gekko-bauh-helper"
 path = "src/main.rs"
 
 [dependencies]
+gekko-core.workspace = true
 tokio = { workspace = true, features = ["process", "io-util", "signal"] }
+futures-util = { version = "0.3", default-features = false }
 zbus = { version = "6", default-features = false, features = ["tokio", "proxy", "service"] }
 
 [lints]

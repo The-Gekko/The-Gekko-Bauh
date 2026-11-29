@@ -1,12 +1,13 @@
-//! Cliente del helper root (`gekko-bauh-helper`, servicio D-Bus `org.gekko.Bauh1`).
+//! Cliente del helper root (`gekko-bauh-helper`, servicio D-Bus `org.gekko.Bauh1`), para las gems
+//! que necesitan root: Arch (pacman) y Solus (eopkg).
 //!
 //! Reenvía la salida y el progreso de pacman al `TaskContext`, para que la interfaz los muestre en
 //! vivo. Una transacción en marcha no se puede cancelar: interrumpir pacman a mitad de escribir
 //! en disco puede dejar el sistema roto. Por eso `check_cancelled` se mira justo antes de llamar.
 
+use crate::BUS_NAME;
 use futures_util::StreamExt;
-use gekko_core::{Error, GemId, Result, TaskContext};
-use gekko_helper::BUS_NAME;
+use gekko_core::{Error, Result, TaskContext};
 use zbus::{Connection, proxy};
 
 #[proxy(
@@ -25,6 +26,11 @@ trait Transactions {
         allow_removals: bool,
     ) -> zbus::Result<()>;
 
+    fn eopkg_sync(&self) -> zbus::Result<()>;
+    fn eopkg_install(&self, names: &[String]) -> zbus::Result<()>;
+    fn eopkg_remove(&self, names: &[String]) -> zbus::Result<()>;
+    fn eopkg_upgrade(&self, names: &[String]) -> zbus::Result<()>;
+
     #[zbus(signal)]
     fn log(&self, line: String) -> zbus::Result<()>;
 
@@ -41,6 +47,16 @@ pub enum Call<'a> {
     InstallFiles {
         paths: &'a [String],
         as_deps: bool,
+    },
+    EopkgSync,
+    EopkgInstall {
+        names: &'a [String],
+    },
+    EopkgRemove {
+        names: &'a [String],
+    },
+    EopkgUpgrade {
+        names: &'a [String],
     },
     Remove {
         names: &'a [String],
@@ -59,7 +75,7 @@ fn map_error(err: zbus::Error) -> Error {
                 "org.freedesktop.DBus.Error.AccessDenied" => Error::PermissionDenied,
                 "org.freedesktop.DBus.Error.ServiceUnknown" => helper_missing(),
                 _ => Error::Command {
-                    command: "pacman".into(),
+                    command: "helper".into(),
                     message,
                 },
             }
@@ -68,7 +84,7 @@ fn map_error(err: zbus::Error) -> Error {
             zbus::fdo::Error::AccessDenied(_) => Error::PermissionDenied,
             zbus::fdo::Error::ServiceUnknown(_) => helper_missing(),
             other => Error::Command {
-                command: "pacman".into(),
+                command: "helper".into(),
                 message: other.to_string(),
             },
         },
@@ -77,16 +93,22 @@ fn map_error(err: zbus::Error) -> Error {
 }
 
 fn helper_missing() -> Error {
-    Error::GemUnavailable(
-        GemId::Arch,
-        format!(
-            "el helper {BUS_NAME} no está instalado: hacen falta los archivos de data/dbus y data/polkit"
-        ),
-    )
+    Error::Unsupported(format!(
+        "el helper {BUS_NAME} no está instalado: hacen falta los archivos de data/dbus y data/polkit"
+    ))
 }
 
 /// Ejecuta `call` en el helper y espera a que pacman termine.
 pub async fn run(call: Call<'_>, ctx: &TaskContext) -> Result<()> {
+    run_observed(call, ctx, |_, _| {}).await
+}
+
+/// Como `run`, y además pasa cada línea de salida a `observe` (con el contexto, para poner
+/// subestados como «Instalando X»). Las líneas siguen llegando al log igual.
+pub async fn run_observed<F>(call: Call<'_>, ctx: &TaskContext, mut observe: F) -> Result<()>
+where
+    F: FnMut(&TaskContext, &str) + Send + 'static,
+{
     ctx.check_cancelled()?;
     let conn = Connection::system()
         .await
@@ -100,6 +122,7 @@ pub async fn run(call: Call<'_>, ctx: &TaskContext) -> Result<()> {
     let forward_logs = tokio::spawn(async move {
         while let Some(signal) = logs.next().await {
             if let Ok(args) = signal.args() {
+                observe(&log_ctx, &args.line);
                 log_ctx.log(args.line);
             }
         }
@@ -121,6 +144,10 @@ pub async fn run(call: Call<'_>, ctx: &TaskContext) -> Result<()> {
             allow_removals,
         } => proxy.install(names, as_deps, allow_removals).await,
         Call::InstallFiles { paths, as_deps } => proxy.install_files(paths, as_deps, false).await,
+        Call::EopkgSync => proxy.eopkg_sync().await,
+        Call::EopkgInstall { names } => proxy.eopkg_install(names).await,
+        Call::EopkgRemove { names } => proxy.eopkg_remove(names).await,
+        Call::EopkgUpgrade { names } => proxy.eopkg_upgrade(names).await,
         Call::Remove { names } => proxy.remove(names).await,
         Call::SysUpgrade {
             ignore,

@@ -205,6 +205,10 @@ async fn real_gems() -> gekko_core::Result<Vec<Arc<dyn gekko_core::Gem>>> {
     if flatpak.can_work().await.is_ok() {
         gems.push(Arc::new(flatpak));
     }
+    let eopkg = gem_eopkg::EopkgGem::new();
+    if eopkg.can_work().await.is_ok() {
+        gems.push(Arc::new(eopkg));
+    }
     match (gems.is_empty(), first_error) {
         (true, Some(err)) => Err(err),
         _ => Ok(gems),
