@@ -1,7 +1,10 @@
 //! Ventana principal de `gekko-bauh` (GTK4 + relm4, con `gem-arch` real o `--mock`).
 
 use crate::confirm::show_confirm_dialog;
-use crate::state::{StatusFilter, UiState, format_size, kind_label, translate_info_key};
+use crate::state::{
+    StatusFilter, UiState, format_size, is_aur_package, kind_label, origin_badge_text,
+    translate_info_key,
+};
 use crate::theme::{ThemeMode, apply_theme, attach_provider};
 use gekko_core::{
     Backend, Error, Event, GemId, HistoryEntry, MessageLevel, Package, PackageId, PackageInfo,
@@ -1008,8 +1011,10 @@ impl Component for GekkoApp {
             if let Some(footer) = widgets.load_more_row.take() {
                 widgets.list_box.remove(&footer);
             }
+            let duplicate_names = self.state.duplicate_package_names();
             for pkg in &filtered[widgets.rendered_rows..target] {
-                let row = build_package_row(pkg, self.mutation_running, Some(&sender));
+                let duplicate = duplicate_names.contains(&pkg.id.name);
+                let row = build_package_row(pkg, duplicate, self.mutation_running, Some(&sender));
                 let is_selected = self.state.selected_pkg.as_ref() == Some(&pkg.id);
                 widgets.list_box.append(&row);
                 if is_selected {
@@ -1132,12 +1137,14 @@ impl Component for GekkoApp {
 /// Construye una fila de paquete para `gtk4::ListBox` (también reutilizable en `--self-test`).
 pub fn build_package_row(
     pkg: &Package,
+    is_duplicate_name: bool,
     busy: bool,
     sender: Option<&ComponentSender<GekkoApp>>,
 ) -> gtk4::ListBoxRow {
     let row = gtk4::ListBoxRow::new();
     let hbox = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
     hbox.set_valign(gtk4::Align::Center);
+    let from_aur = is_aur_package(pkg);
 
     // Columna 1: Nombre, resumen e id técnico
     let info_col = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
@@ -1154,6 +1161,18 @@ pub fn build_package_row(
         tech_lbl.add_css_class("gekko-pkg-id");
         name_line.append(&tech_lbl);
     }
+
+    if from_aur {
+        let aur_hint = gtk4::Label::new(Some("AUR · se compila"));
+        aur_hint.add_css_class("gekko-badge");
+        aur_hint.add_css_class("gekko-badge-aur");
+        name_line.append(&aur_hint);
+    } else if is_duplicate_name && pkg.id.gem == GemId::Arch {
+        let repo_hint = gtk4::Label::new(Some(&format!("repo {} · binario", pkg.id.origin)));
+        repo_hint.add_css_class("gekko-badge");
+        repo_hint.add_css_class("gekko-badge-arch");
+        name_line.append(&repo_hint);
+    }
     info_col.append(&name_line);
 
     if let Some(summary) = &pkg.summary {
@@ -1165,9 +1184,9 @@ pub fn build_package_row(
     }
     hbox.append(&info_col);
 
-    // Columna 2: Gem + Origen
+    // Columna 2: Gem + Origen (diferenciando claramente repositorios vs AUR)
     let gem_col = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
-    gem_col.set_width_request(135);
+    gem_col.set_width_request(175);
     let gem_badge = gtk4::Label::new(Some(gem_display_name(pkg.id.gem)));
     gem_badge.add_css_class("gekko-badge");
     match pkg.id.gem {
@@ -1175,8 +1194,18 @@ pub fn build_package_row(
         GemId::Flatpak => gem_badge.add_css_class("gekko-badge-flatpak"),
         _ => {}
     }
-    let origin_badge = gtk4::Label::new(Some(&pkg.id.origin));
+    let origin_text = origin_badge_text(&pkg.id);
+    let origin_badge = gtk4::Label::new(Some(&origin_text));
     origin_badge.add_css_class("gekko-badge");
+    if from_aur {
+        origin_badge.add_css_class("gekko-badge-aur");
+        origin_badge.set_tooltip_text(Some(
+            "Arch User Repository: se descarga el PKGBUILD y se compila con makepkg",
+        ));
+    } else if pkg.id.gem == GemId::Arch && pkg.id.origin != "local" {
+        origin_badge.add_css_class("gekko-badge-arch");
+        origin_badge.set_tooltip_text(Some("Repositorio binario de pacman"));
+    }
     gem_col.append(&gem_badge);
     gem_col.append(&origin_badge);
     hbox.append(&gem_col);
@@ -1263,7 +1292,12 @@ pub fn build_package_row(
         }
         actions.append(&rm_btn);
     } else {
-        let inst_btn = gtk4::Button::with_label("Instalar");
+        let inst_label = if from_aur {
+            "Instalar (AUR)"
+        } else {
+            "Instalar"
+        };
+        let inst_btn = gtk4::Button::with_label(inst_label);
         inst_btn.add_css_class("gekko-btn-primary");
         inst_btn.set_sensitive(!busy);
         if let Some(s) = sender {
@@ -1347,11 +1381,22 @@ fn render_inspector(
     title.set_wrap(true);
     widgets.inspector_header.append(&title);
 
+    let id_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
     let id_lbl = gtk4::Label::new(Some(&pkg.id.to_string()));
     id_lbl.add_css_class("gekko-pkg-id");
     id_lbl.set_halign(gtk4::Align::Start);
     id_lbl.set_selectable(true);
-    widgets.inspector_header.append(&id_lbl);
+    id_row.append(&id_lbl);
+
+    let origin_chip = gtk4::Label::new(Some(&origin_badge_text(&pkg.id)));
+    origin_chip.add_css_class("gekko-badge");
+    if is_aur_package(pkg) {
+        origin_chip.add_css_class("gekko-badge-aur");
+    } else if pkg.id.gem == GemId::Arch && pkg.id.origin != "local" {
+        origin_chip.add_css_class("gekko-badge-arch");
+    }
+    id_row.append(&origin_chip);
+    widgets.inspector_header.append(&id_row);
 
     let action_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
     if pkg.is_installed() {
@@ -1376,7 +1421,12 @@ fn render_inspector(
         });
         action_row.append(&rm);
     } else {
-        let inst = gtk4::Button::with_label("Instalar");
+        let inst_label = if is_aur_package(pkg) {
+            "Instalar (AUR)"
+        } else {
+            "Instalar"
+        };
+        let inst = gtk4::Button::with_label(inst_label);
         inst.add_css_class("gekko-btn-primary");
         inst.set_sensitive(!busy);
         let id = pkg.id.clone();

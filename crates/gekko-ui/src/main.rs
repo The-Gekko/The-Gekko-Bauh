@@ -12,7 +12,8 @@ use gekko_core::{
 };
 use relm4::RelmApp;
 use state::{
-    ConfirmOptionKind, UiState, build_confirm_response, classify_confirm_option, is_pkgbuild_review,
+    ConfirmOptionKind, UiState, build_confirm_response, classify_confirm_option,
+    is_pkgbuild_review, origin_badge_text,
 };
 use std::cell::RefCell;
 use std::process::ExitCode;
@@ -239,7 +240,17 @@ async fn verify_mock_flows() -> gekko_core::Result<()> {
         cancel_label: None,
     };
     assert!(is_pkgbuild_review(&pkgbuild_req));
-    println!("[AUR UI OK] clasificación repo:/aur:/remove: y modo visor PKGBUILD verificados");
+    assert_eq!(
+        origin_badge_text(&PackageId::new(GemId::Arch, "chaotic-aur", "pfetch")),
+        "repo: chaotic-aur"
+    );
+    assert_eq!(
+        origin_badge_text(&PackageId::new(GemId::Arch, "aur", "pfetch")),
+        "AUR"
+    );
+    println!(
+        "[AUR UI OK] clasificación repo:/aur:/remove:, badges repo vs AUR y visor PKGBUILD verificados"
+    );
 
     Ok(())
 }
@@ -260,7 +271,7 @@ fn verify_real_arch(rt: &tokio::runtime::Runtime) -> gekko_core::Result<()> {
     let t_rows = Instant::now();
     let list_box = gtk4::ListBox::new();
     for pkg in installed.iter().take(PAGE_SIZE) {
-        let row = build_package_row(pkg, false, None);
+        let row = build_package_row(pkg, false, false, None);
         list_box.append(&row);
     }
     let batch_ms = t_rows.elapsed().as_millis();

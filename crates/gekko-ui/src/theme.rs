@@ -429,6 +429,12 @@ list.gekko-list row:selected {{
     border-color: alpha(@gekko_accent, 0.45);
 }}
 
+.gekko-badge-aur {{
+    background-color: alpha(@gekko_warning, 0.22);
+    color: @gekko_warning;
+    border-color: alpha(@gekko_warning, 0.65);
+}}
+
 .gekko-badge-flatpak {{
     background-color: alpha(@gekko_success, 0.16);
     color: @gekko_success;

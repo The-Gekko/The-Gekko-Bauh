@@ -5,6 +5,7 @@ use gekko_core::{
     ConfirmOption, ConfirmRequest, ConfirmResponse, Event, GemId, HistoryEntry, MessageLevel,
     Package, PackageId, PackageInfo, PackageKind, PackageUpdate, Query, SearchResult, TaskId,
 };
+use std::collections::HashSet;
 
 /// Filtro de estado en la vista principal de paquetes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -168,6 +169,19 @@ impl UiState {
     pub fn selected_package(&self) -> Option<&Package> {
         let id = self.selected_pkg.as_ref()?;
         self.packages.iter().find(|p| &p.id == id)
+    }
+
+    /// Nombres de paquete que aparecen más de una vez en la lista actual (p. ej. `pfetch` en
+    /// `chaotic-aur` y en `aur`), para mostrar una etiqueta extra de desambiguación en la tabla.
+    pub fn duplicate_package_names(&self) -> HashSet<String> {
+        let mut seen = HashSet::new();
+        let mut dupes = HashSet::new();
+        for pkg in &self.packages {
+            if !seen.insert(pkg.id.name.as_str()) {
+                dupes.insert(pkg.id.name.clone());
+            }
+        }
+        dupes
     }
 
     pub fn update_package_ids(&self) -> Vec<PackageId> {
@@ -381,6 +395,25 @@ pub fn translate_info_key(key: &str) -> &str {
         "info.depends" => "Dependencias",
         "info.out_of_date" => "Desactualizado en AUR",
         other => other,
+    }
+}
+
+/// Indica si el paquete proviene directamente del AUR (`GemId::Arch` con `origin == "aur"`).
+pub fn is_aur_package(pkg: &Package) -> bool {
+    pkg.id.gem == GemId::Arch && pkg.id.origin == "aur"
+}
+
+/// Texto claro del badge de origen para diferenciar repositorios precompilados (incluido
+/// `chaotic-aur`) frente a paquetes compilados desde el AUR (`origin == "aur"`).
+pub fn origin_badge_text(id: &PackageId) -> String {
+    if id.gem == GemId::Arch {
+        match id.origin.as_str() {
+            "aur" => "AUR".into(),
+            "local" => "local".into(),
+            repo => format!("repo: {repo}"),
+        }
+    } else {
+        id.origin.clone()
     }
 }
 
@@ -929,5 +962,44 @@ mod tests {
         assert!(state.progress.is_none());
         assert!(state.logs.len() <= MAX_LOG_LINES);
         assert!(state.log_generation > initial_gen);
+    }
+
+    #[test]
+    fn distinguishes_duplicate_repo_and_aur_packages() {
+        let repo_pfetch = Package {
+            id: PackageId::new(GemId::Arch, "chaotic-aur", "pfetch"),
+            display_name: "pfetch".into(),
+            summary: Some("System information tool".into()),
+            kind: PackageKind::Other,
+            installed_version: None,
+            latest_version: Some("0.6.0-1".into()),
+            icon: None,
+            installed_size: Some(32 * 1024),
+            ignored_updates: false,
+        };
+        let aur_pfetch = Package {
+            id: PackageId::new(GemId::Arch, "aur", "pfetch"),
+            display_name: "pfetch".into(),
+            summary: Some("System information tool".into()),
+            kind: PackageKind::Other,
+            installed_version: None,
+            latest_version: Some("0.6.0-2".into()),
+            icon: None,
+            installed_size: None,
+            ignored_updates: false,
+        };
+
+        assert!(!is_aur_package(&repo_pfetch));
+        assert!(is_aur_package(&aur_pfetch));
+        assert_eq!(origin_badge_text(&repo_pfetch.id), "repo: chaotic-aur");
+        assert_eq!(origin_badge_text(&aur_pfetch.id), "AUR");
+
+        let mut state = UiState::new(ThemeMode::Matugen, "test".into());
+        state.set_search_result(SearchResult {
+            installed: Vec::new(),
+            available: vec![repo_pfetch, aur_pfetch],
+        });
+        let dupes = state.duplicate_package_names();
+        assert!(dupes.contains("pfetch"));
     }
 }
