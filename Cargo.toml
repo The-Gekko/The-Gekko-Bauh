@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/gekko-core", "crates/gekko-cli", "crates/gekko-ui", "crates/gem-arch", "crates/gekko-helper"]
+members = ["crates/gekko-core", "crates/gekko-cli", "crates/gekko-ui", "crates/gem-arch", "crates/gem-flatpak", "crates/gekko-helper"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,6 +11,7 @@ rust-version = "1.93"
 [workspace.dependencies]
 gekko-core = { path = "crates/gekko-core", version = "0.1.0" }
 gem-arch = { path = "crates/gem-arch", version = "0.1.0" }
+gem-flatpak = { path = "crates/gem-flatpak", version = "0.1.0" }
 gekko-helper = { path = "crates/gekko-helper", version = "0.1.0" }
 async-trait = "0.1"
 serde = { version = "1", features = ["derive"] }

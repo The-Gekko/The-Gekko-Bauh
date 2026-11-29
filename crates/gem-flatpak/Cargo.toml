@@ -1,0 +1,20 @@
+[package]
+name = "gem-flatpak"
+description = "Gem de Flatpak para gekko-bauh: instalaciones de sistema y de usuario"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+gekko-core.workspace = true
+async-trait.workspace = true
+tokio = { workspace = true, features = ["process", "io-util"] }
+libflatpak = "0.7"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true
