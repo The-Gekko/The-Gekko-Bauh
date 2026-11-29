@@ -86,7 +86,7 @@ pub enum AppInput {
         info: Option<PackageInfo>,
         history: Vec<HistoryEntry>,
     },
-    MutationDone,
+    MutationDone(Option<String>),
     BackendEvent(Event),
 }
 
@@ -732,8 +732,11 @@ impl Component for GekkoApp {
                 let backend = self.backend.clone();
                 let tx = sender.input_sender().clone();
                 tokio::spawn(async move {
-                    let _ = backend.install(id).await;
-                    let _ = tx.send(AppInput::MutationDone);
+                    let unsupported = match backend.install(id).await {
+                        Err(Error::Unsupported(reason)) => Some(reason),
+                        _ => None,
+                    };
+                    let _ = tx.send(AppInput::MutationDone(unsupported));
                 });
             }
             AppInput::Uninstall(id) => {
@@ -746,8 +749,11 @@ impl Component for GekkoApp {
                 let backend = self.backend.clone();
                 let tx = sender.input_sender().clone();
                 tokio::spawn(async move {
-                    let _ = backend.uninstall(id).await;
-                    let _ = tx.send(AppInput::MutationDone);
+                    let unsupported = match backend.uninstall(id).await {
+                        Err(Error::Unsupported(reason)) => Some(reason),
+                        _ => None,
+                    };
+                    let _ = tx.send(AppInput::MutationDone(unsupported));
                 });
             }
             AppInput::Upgrade(ids) => {
@@ -760,8 +766,11 @@ impl Component for GekkoApp {
                 let backend = self.backend.clone();
                 let tx = sender.input_sender().clone();
                 tokio::spawn(async move {
-                    let _ = backend.upgrade(ids).await;
-                    let _ = tx.send(AppInput::MutationDone);
+                    let unsupported = match backend.upgrade(ids).await {
+                        Err(Error::Unsupported(reason)) => Some(reason),
+                        _ => None,
+                    };
+                    let _ = tx.send(AppInput::MutationDone(unsupported));
                 });
             }
             AppInput::UpgradeAll => {
@@ -781,8 +790,11 @@ impl Component for GekkoApp {
                 let backend = self.backend.clone();
                 let tx = sender.input_sender().clone();
                 tokio::spawn(async move {
-                    let _ = backend.downgrade(id, version).await;
-                    let _ = tx.send(AppInput::MutationDone);
+                    let unsupported = match backend.downgrade(id, version).await {
+                        Err(Error::Unsupported(reason)) => Some(reason),
+                        _ => None,
+                    };
+                    let _ = tx.send(AppInput::MutationDone(unsupported));
                 });
             }
             AppInput::SetIgnoreUpdates { id, ignore } => {
@@ -879,8 +891,13 @@ impl Component for GekkoApp {
                     self.inspector_rev += 1;
                 }
             }
-            AppInput::MutationDone => {
+            AppInput::MutationDone(unsupported) => {
                 self.mutation_running = false;
+                if let Some(reason) = unsupported {
+                    self.state.record_unsupported_warning("Aviso", &reason);
+                    self.notices_rev += 1;
+                    self.logs_rev += 1;
+                }
                 self.list_rev += 1;
                 self.spawn_refresh(&sender);
             }

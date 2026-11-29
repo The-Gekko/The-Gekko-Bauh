@@ -324,8 +324,9 @@ fn verify_real_arch(rt: &tokio::runtime::Runtime) -> gekko_core::Result<()> {
         history.len()
     );
 
-    // 3d. Comprobar error esperado en downgrade real (aún no implementado en Arch).
-    let (downgrade_err, st) = rt.block_on(async {
+    // 3d. Comprobar aviso (no error rojo) en downgrade sobre chaotic-aur (`Error::Unsupported`).
+    let chaotic_id = PackageId::new(GemId::Arch, "chaotic-aur", &pacman_id.name);
+    let (downgrade_err, mut st) = rt.block_on(async {
         let mut rx = backend.subscribe();
         let observer = tokio::spawn(async move {
             let mut st = UiState::new(ThemeMode::Matugen, "real".into());
@@ -338,20 +339,28 @@ fn verify_real_arch(rt: &tokio::runtime::Runtime) -> gekko_core::Result<()> {
             st
         });
         let err = backend
-            .downgrade(pacman_id.clone(), "0.0-1".into())
+            .downgrade(chaotic_id.clone(), "0.0-1".into())
             .await
-            .expect_err("downgrade en Arch todavía devuelve error");
+            .expect_err("downgrade en chaotic-aur sin caché debe devolver Error::Unsupported");
         let st = observer.await.expect("observer");
         (err, st)
     });
     assert!(
-        st.notices.iter().any(|n| n.level == MessageLevel::Error),
-        "debe generarse el banner de error al fallar una operación en Arch"
+        matches!(downgrade_err, Error::Unsupported(_)),
+        "se esperaba Error::Unsupported, llegó: {downgrade_err:?}"
     );
-    println!(
-        "[REAL OK] downgrade({}) -> error esperado en banner: {downgrade_err}",
-        pacman_id
+    if let Error::Unsupported(reason) = &downgrade_err {
+        st.record_unsupported_warning("Aviso", reason);
+    }
+    assert!(
+        st.notices.iter().any(|n| n.level == MessageLevel::Warning),
+        "el motivo de Error::Unsupported debe mostrarse como aviso (Warning)"
     );
+    assert!(
+        !st.notices.iter().any(|n| n.level == MessageLevel::Error),
+        "Error::Unsupported no debe mostrarse como error rojo"
+    );
+    println!("[REAL OK] downgrade({chaotic_id}) -> aviso amarillo (no error): {downgrade_err}");
 
     Ok(())
 }

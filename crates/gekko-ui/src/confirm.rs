@@ -99,8 +99,12 @@ pub fn show_confirm_dialog(parent: &gtk4::Window, req: ConfirmRequest, backend: 
     }
 
     if !req.options.is_empty() {
-        let has_toggleable = req.multiple && req.options.iter().any(|o| !o.locked);
-        let toggle_all_bar = if has_toggleable {
+        let toggleable_count = if req.multiple {
+            req.options.iter().filter(|o| !o.locked).count()
+        } else {
+            0
+        };
+        let toggle_all_bar = if toggleable_count > 1 {
             let bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
             let hint =
                 gtk4::Label::new(Some("Puedes desmarcar las opciones que no quieras incluir"));
@@ -114,13 +118,6 @@ pub fn show_confirm_dialog(parent: &gtk4::Window, req: ConfirmRequest, backend: 
             None
         };
 
-        let scroller = gtk4::ScrolledWindow::builder()
-            .hexpand(true)
-            .vexpand(true)
-            .min_content_height(180)
-            .max_content_height(360)
-            .build();
-
         let list = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
         let mut first_radio: Option<gtk4::CheckButton> = None;
 
@@ -130,9 +127,9 @@ pub fn show_confirm_dialog(parent: &gtk4::Window, req: ConfirmRequest, backend: 
             match kind {
                 ConfirmOptionKind::Remove => card.add_css_class("gekko-confirm-option-remove"),
                 ConfirmOptionKind::AurBuild => card.add_css_class("gekko-confirm-option-aur"),
-                ConfirmOptionKind::RepoDep | ConfirmOptionKind::Standard => {
-                    card.add_css_class("gekko-confirm-option")
-                }
+                ConfirmOptionKind::RepoDep
+                | ConfirmOptionKind::IgnoreUpdates
+                | ConfirmOptionKind::Standard => card.add_css_class("gekko-confirm-option"),
             }
 
             let top_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
@@ -175,6 +172,12 @@ pub fn show_confirm_dialog(parent: &gtk4::Window, req: ConfirmRequest, backend: 
                     repo_badge.add_css_class("gekko-badge");
                     repo_badge.add_css_class("gekko-badge-arch");
                     top_row.append(&repo_badge);
+                }
+                ConfirmOptionKind::IgnoreUpdates => {
+                    let ign_badge = gtk4::Label::new(Some("Fijar versión"));
+                    ign_badge.add_css_class("gekko-badge");
+                    ign_badge.add_css_class("gekko-badge-arch");
+                    top_row.append(&ign_badge);
                 }
                 ConfirmOptionKind::Standard => {
                     if opt.locked {
@@ -247,8 +250,18 @@ pub fn show_confirm_dialog(parent: &gtk4::Window, req: ConfirmRequest, backend: 
             bar.append(&unselect_btn);
         }
 
-        scroller.set_child(Some(&list));
-        root.append(&scroller);
+        if req.options.len() > 3 {
+            let scroller = gtk4::ScrolledWindow::builder()
+                .hexpand(true)
+                .vexpand(true)
+                .min_content_height(180)
+                .max_content_height(360)
+                .child(&list)
+                .build();
+            root.append(&scroller);
+        } else {
+            root.append(&list);
+        }
     }
 
     let actions = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);

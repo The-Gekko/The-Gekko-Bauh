@@ -48,6 +48,7 @@ pub enum ConfirmOptionKind {
     RepoDep,
     AurBuild,
     Remove,
+    IgnoreUpdates,
 }
 
 /// Estado completo de la pantalla principal de `gekko-bauh`.
@@ -68,6 +69,7 @@ pub struct UiState {
     pub logs: Vec<String>,
     pub log_generation: u64,
     pub notices: Vec<Notice>,
+    unsupported_reasons: HashSet<String>,
     next_notice_id: u64,
     pub theme_mode: ThemeMode,
     pub theme_source: String,
@@ -91,6 +93,7 @@ impl UiState {
             logs: Vec::new(),
             log_generation: 1,
             notices: Vec::new(),
+            unsupported_reasons: HashSet::new(),
             next_notice_id: 1,
             theme_mode,
             theme_source,
@@ -230,6 +233,19 @@ impl UiState {
         }
     }
 
+    /// Convierte un error `Error::Unsupported` en un aviso (`MessageLevel::Warning`) en vez de
+    /// un error rojo, tanto si el `Event::Message` de `Backend::run_task` ya llegó como si llega después.
+    pub fn record_unsupported_warning(&mut self, title: impl Into<String>, reason: &str) {
+        let title = title.into();
+        self.unsupported_reasons.insert(reason.to_string());
+        if let Some(existing) = self.notices.iter_mut().rev().find(|n| n.body == reason) {
+            existing.level = MessageLevel::Warning;
+            existing.title = title;
+        } else {
+            self.push_notice(MessageLevel::Warning, title, reason);
+        }
+    }
+
     pub fn dismiss_notice(&mut self, id: u64) {
         self.notices.retain(|n| n.id != id);
     }
@@ -265,6 +281,19 @@ impl UiState {
             Event::Message {
                 level, title, body, ..
             } => {
+                if *level == MessageLevel::Error {
+                    if self.unsupported_reasons.remove(body) {
+                        // Ya registrado como aviso amarillo por `record_unsupported_warning`.
+                        if !self.notices.iter().any(|n| n.body == *body) {
+                            self.push_notice(MessageLevel::Warning, "Aviso", body.clone());
+                        }
+                        return;
+                    }
+                    if is_unsupported_notice_body(body) {
+                        self.push_notice(MessageLevel::Warning, "Aviso", body.clone());
+                        return;
+                    }
+                }
                 self.push_notice(*level, title.clone(), body.clone());
             }
             Event::Confirm(req) => {
@@ -295,8 +324,15 @@ impl UiState {
     }
 }
 
+/// Detecta mensajes conocidos de `Error::Unsupported` emitidos por `Backend::run_task`
+/// para que nunca parpadeen en rojo antes de llegar `MutationDone`.
+fn is_unsupported_notice_body(body: &str) -> bool {
+    body.contains("Arch Linux Archive solo tiene los repositorios oficiales")
+        || body.contains("IgnorePkg de /etc/pacman.conf")
+}
+
 /// Clasifica una `ConfirmOption` según las convenciones de `gem-arch` y el mock:
-/// `remove:<nombre>`, `repo:<nombre>`, `aur:<base>` o estándar.
+/// `remove:<nombre>`, `repo:<nombre>`, `aur:<base>`, `ignore` o estándar.
 pub fn classify_confirm_option(opt: &ConfirmOption) -> ConfirmOptionKind {
     if opt.id.starts_with("remove:")
         || opt.detail.as_deref().is_some_and(|d| {
@@ -304,6 +340,8 @@ pub fn classify_confirm_option(opt: &ConfirmOption) -> ConfirmOptionKind {
         })
     {
         ConfirmOptionKind::Remove
+    } else if opt.id == "ignore" {
+        ConfirmOptionKind::IgnoreUpdates
     } else if opt.id.starts_with("aur:") {
         ConfirmOptionKind::AurBuild
     } else if opt.id.starts_with("repo:") {
@@ -1001,5 +1039,73 @@ mod tests {
         });
         let dupes = state.duplicate_package_names();
         assert!(dupes.contains("pfetch"));
+    }
+
+    #[test]
+    fn unsupported_downgrade_on_chaotic_aur_is_shown_as_warning_not_red_error() {
+        let mut state = UiState::new(ThemeMode::Matugen, "test".into());
+        let reason = "pfetch 0.6.0-1 no está en la caché, y el Arch Linux Archive solo tiene los repositorios oficiales (pfetch es de chaotic-aur)";
+
+        // Simula primero la emisión de `Backend::run_task` con `MessageLevel::Error`
+        state.apply_event(&Event::Message {
+            task: Some(TaskId(7)),
+            level: MessageLevel::Error,
+            title: "Error".into(),
+            body: reason.into(),
+        });
+        state.record_unsupported_warning("Aviso", reason);
+
+        assert_eq!(state.notices.len(), 1);
+        assert_eq!(state.notices[0].level, MessageLevel::Warning);
+        assert_eq!(state.notices[0].body, reason);
+        assert!(!state.notices.iter().any(|n| n.level == MessageLevel::Error));
+
+        // También si `record_unsupported_warning` llega antes que el broadcast del backend
+        let mut state_reversed = UiState::new(ThemeMode::Matugen, "test".into());
+        let custom_reason = "esta gem no soporta esta operación";
+        state_reversed.record_unsupported_warning("Aviso", custom_reason);
+        state_reversed.apply_event(&Event::Message {
+            task: Some(TaskId(8)),
+            level: MessageLevel::Error,
+            title: "Error".into(),
+            body: custom_reason.into(),
+        });
+        assert_eq!(state_reversed.notices.len(), 1);
+        assert_eq!(state_reversed.notices[0].level, MessageLevel::Warning);
+    }
+
+    #[test]
+    fn downgrade_confirm_option_ignore_is_preselected_and_toggleable() {
+        use gekko_core::RequestId;
+
+        let opt = ConfirmOption {
+            selected: true,
+            locked: false,
+            description: Some(
+                "Si no, la próxima actualización lo volverá a subir de versión".into(),
+            ),
+            ..ConfirmOption::new("ignore", "No ofrecer actualizaciones de firefox")
+        };
+        assert_eq!(
+            classify_confirm_option(&opt),
+            ConfirmOptionKind::IgnoreUpdates
+        );
+
+        let req = ConfirmRequest {
+            id: RequestId(11),
+            task: TaskId(2),
+            title: "Volver a firefox 133.0-1".into(),
+            body: "firefox pasará de 133.0.3-1 a 133.0-1".into(),
+            options: vec![opt],
+            multiple: true,
+            accept_label: None,
+            cancel_label: None,
+        };
+
+        let kept = build_confirm_response(&req, true, &["ignore".into()]);
+        assert_eq!(kept.selected, vec!["ignore"]);
+
+        let unchecked = build_confirm_response(&req, true, &[]);
+        assert!(unchecked.selected.is_empty());
     }
 }
