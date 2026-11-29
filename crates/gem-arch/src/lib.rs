@@ -4,6 +4,7 @@
 
 mod db;
 mod history;
+mod ignored;
 
 use async_trait::async_trait;
 use db::{DbError, DbResult, LocalPkg, RepoPkg};
@@ -31,6 +32,7 @@ const SYNC_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(10 * 60
 pub struct ArchGem {
     conf: Config,
     cache_dir: PathBuf,
+    ignored_file: PathBuf,
     aur: raur::Handle,
 }
 
@@ -41,6 +43,7 @@ impl ArchGem {
         Ok(Self {
             conf,
             cache_dir: cache_dir(),
+            ignored_file: ignored::default_path(),
             aur: raur::Handle::new(),
         })
     }
@@ -76,8 +79,19 @@ impl ArchGem {
         }
     }
 
-    fn is_ignored(&self, name: &str) -> bool {
-        self.conf.ignore_pkg.iter().any(|p| p == name)
+    /// `IgnorePkg` de `pacman.conf` más la lista propia de gekko-bauh. Si la lista no se puede leer
+    /// se avisa y se sigue solo con `IgnorePkg`.
+    fn ignored_names(&self, ctx: &TaskContext) -> HashSet<String> {
+        let mut names: HashSet<String> = self.conf.ignore_pkg.iter().cloned().collect();
+        match ignored::read(&self.ignored_file) {
+            Ok(own) => names.extend(own),
+            Err(err) => ctx.message(
+                MessageLevel::Warning,
+                "arch",
+                format!("{}: {err}", self.ignored_file.display()),
+            ),
+        }
+        names
     }
 }
 
@@ -287,10 +301,11 @@ impl Gem for ArchGem {
             .await?;
         ctx.substatus("arch: consultando el AUR");
         let aur = self.aur_versions(&foreign_names(&locals), ctx).await;
+        let ignored = self.ignored_names(ctx);
         Ok(locals
             .into_iter()
             .map(|local| {
-                let ignored = self.is_ignored(&local.name);
+                let ignored = ignored.contains(&local.name);
                 local_to_package(local, &aur, ignored)
             })
             .collect())
@@ -321,7 +336,8 @@ impl Gem for ArchGem {
         }
         ctx.status("Consultando el AUR");
         let aur = self.aur_versions(&foreign_names(&locals), ctx).await;
-        let ignored: HashSet<&str> = self.conf.ignore_pkg.iter().map(String::as_str).collect();
+        let ignored = self.ignored_names(ctx);
+        let ignored: HashSet<&str> = ignored.iter().map(String::as_str).collect();
         Ok(compute_updates(&locals, &aur, &ignored))
     }
 
@@ -418,6 +434,24 @@ impl Gem for ArchGem {
             }),
             (None, None) => Err(Error::PackageNotFound(id.clone())),
         }
+    }
+
+    async fn set_ignore_updates(&self, id: &PackageId, ignore: bool) -> Result<()> {
+        if !ignore && self.conf.ignore_pkg.contains(&id.name) {
+            return Err(Error::Unsupported(format!(
+                "{} está en IgnorePkg de /etc/pacman.conf; quítalo de ahí para volver a actualizarlo",
+                id.name
+            )));
+        }
+        let (path, name) = (self.ignored_file.clone(), id.name.clone());
+        tokio::task::spawn_blocking(move || ignored::set(&path, &name, ignore))
+            .await
+            .map_err(|err| Error::Other(err.to_string()))?
+            .map_err(|err| Error::Other(format!("{}: {err}", self.ignored_file.display())))
+    }
+
+    async fn downgrade(&self, _id: &PackageId, _version: &str, _ctx: &TaskContext) -> Result<()> {
+        Err(not_in_phase_1("Volver a una versión anterior de"))
     }
 
     async fn history(&self, id: &PackageId) -> Result<Vec<HistoryEntry>> {

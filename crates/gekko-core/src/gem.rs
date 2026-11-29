@@ -11,10 +11,39 @@ use crate::model::{
 };
 use async_trait::async_trait;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::{Notify, broadcast, oneshot};
 
-pub(crate) type Pending = Arc<Mutex<HashMap<RequestId, oneshot::Sender<ConfirmResponse>>>>;
+/// Preguntas esperando respuesta, con la tarea que las hizo (para descartarlas al cancelarla).
+pub(crate) type Pending =
+    Arc<Mutex<HashMap<RequestId, (TaskId, oneshot::Sender<ConfirmResponse>)>>>;
+
+/// Marca de cancelación de una tarea, compartida entre el `Backend` y el `TaskContext`.
+#[derive(Clone, Default)]
+pub(crate) struct CancelFlag(Arc<(AtomicBool, Notify)>);
+
+impl CancelFlag {
+    pub(crate) fn cancel(&self) {
+        self.0.0.store(true, Ordering::SeqCst);
+        self.0.1.notify_waiters();
+    }
+
+    fn is_set(&self) -> bool {
+        self.0.0.load(Ordering::SeqCst)
+    }
+
+    async fn wait(&self) {
+        let notified = self.0.1.notified();
+        tokio::pin!(notified);
+        // Registrarse antes de mirar la marca: así no se pierde un `cancel` que llegue en medio.
+        notified.as_mut().enable();
+        if self.is_set() {
+            return;
+        }
+        notified.await;
+    }
+}
 
 /// Canal por el que una gem informa a la interfaz durante una tarea.
 #[derive(Clone)]
@@ -22,19 +51,46 @@ pub struct TaskContext {
     task: TaskId,
     events: broadcast::Sender<Event>,
     pending: Pending,
+    cancel: CancelFlag,
 }
 
 impl TaskContext {
-    pub(crate) fn new(task: TaskId, events: broadcast::Sender<Event>, pending: Pending) -> Self {
+    pub(crate) fn new(
+        task: TaskId,
+        events: broadcast::Sender<Event>,
+        pending: Pending,
+        cancel: CancelFlag,
+    ) -> Self {
         Self {
             task,
             events,
             pending,
+            cancel,
         }
     }
 
     pub fn task(&self) -> TaskId {
         self.task
+    }
+
+    /// `true` si la interfaz pidió cancelar con `Backend::cancel`.
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.is_set()
+    }
+
+    /// `Err(Error::Cancelled)` si se pidió cancelar. Las gems lo llaman entre pasos
+    /// (antes de cada descarga, antes de aplicar la transacción…), nunca a mitad de escribir en disco.
+    pub fn check_cancelled(&self) -> Result<()> {
+        if self.is_cancelled() {
+            Err(Error::Cancelled)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Termina cuando se pide cancelar. Sirve para `tokio::select!` contra una espera larga.
+    pub async fn cancelled(&self) {
+        self.cancel.wait().await;
     }
 
     fn emit(&self, event: Event) {
@@ -81,7 +137,8 @@ impl TaskContext {
 
     /// Detiene la tarea hasta que la interfaz responda con `Backend::respond`.
     ///
-    /// Devuelve `Error::Cancelled` si nadie está escuchando o si se cierra la pregunta sin responder.
+    /// Devuelve `Error::Cancelled` si nadie está escuchando, si se cierra la pregunta sin responder
+    /// o si se cancela la tarea mientras espera.
     pub async fn confirm(
         &self,
         title: impl Into<String>,
@@ -94,7 +151,7 @@ impl TaskContext {
         self.pending
             .lock()
             .map_err(|_| Error::Other("estado de preguntas corrupto".into()))?
-            .insert(id, tx);
+            .insert(id, (self.task, tx));
 
         let request = ConfirmRequest {
             id,
@@ -114,7 +171,15 @@ impl TaskContext {
             return Err(Error::Cancelled);
         }
 
-        rx.await.map_err(|_| Error::Cancelled)
+        tokio::select! {
+            answer = rx => answer.map_err(|_| Error::Cancelled),
+            () = self.cancelled() => {
+                if let Ok(mut pending) = self.pending.lock() {
+                    pending.remove(&id);
+                }
+                Err(Error::Cancelled)
+            }
+        }
     }
 }
 
@@ -147,4 +212,23 @@ pub trait Gem: Send + Sync {
     async fn info(&self, id: &PackageId) -> Result<PackageInfo>;
 
     async fn history(&self, id: &PackageId) -> Result<Vec<HistoryEntry>>;
+
+    /// Marca o desmarca un paquete para que no aparezca en las actualizaciones. Lo guarda la propia
+    /// gem (en Arch, en el mismo archivo que la versión Python) y se refleja en `Package::ignored_updates`.
+    async fn set_ignore_updates(&self, id: &PackageId, ignore: bool) -> Result<()> {
+        let _ = (id, ignore);
+        Err(Error::Unsupported(format!(
+            "{} no permite ignorar actualizaciones",
+            self.id()
+        )))
+    }
+
+    /// Instala una versión anterior, de las que devuelve `history`.
+    async fn downgrade(&self, id: &PackageId, version: &str, ctx: &TaskContext) -> Result<()> {
+        let _ = (id, version, ctx);
+        Err(Error::Unsupported(format!(
+            "{} no permite volver a una versión anterior",
+            self.id()
+        )))
+    }
 }

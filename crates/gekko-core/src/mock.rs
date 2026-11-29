@@ -86,7 +86,11 @@ impl MockGem {
         ctx.status(format!("{verb} {name}"));
         ctx.progress(Some(0));
         for i in 1..=10u8 {
-            self.wait().await;
+            tokio::select! {
+                () = self.wait() => {}
+                () = ctx.cancelled() => {}
+            }
+            ctx.check_cancelled()?;
             ctx.progress(Some(i * 10));
             ctx.log(format!("({i}/10) {verb} {name}…"));
             if name == "paquete-roto" && i == 6 {
@@ -300,6 +304,20 @@ impl Gem for MockGem {
                 is_current: false,
             },
         ])
+    }
+
+    async fn set_ignore_updates(&self, id: &PackageId, ignore: bool) -> Result<()> {
+        self.update(id, |p| p.ignored_updates = ignore)
+    }
+
+    async fn downgrade(&self, id: &PackageId, version: &str, ctx: &TaskContext) -> Result<()> {
+        let pkg = self.find(id)?;
+        if !pkg.is_installed() {
+            return Err(Error::Other(format!("{} no está instalado", id.name)));
+        }
+        self.simulate_transaction("Volviendo a la versión anterior de", &id.name, ctx)
+            .await?;
+        self.update(id, |p| p.installed_version = Some(version.to_string()))
     }
 }
 
@@ -553,6 +571,123 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, Error::Cancelled));
+    }
+
+    #[tokio::test]
+    async fn cancel_stops_a_running_install_without_error_message() {
+        let backend = Backend::mock_with_delay(Duration::from_millis(50));
+        let mut rx = backend.subscribe();
+        let canceller = backend.clone();
+        let watcher = tokio::spawn(async move {
+            let mut events = Vec::new();
+            while let Ok(event) = rx.recv().await {
+                if let Event::Progress {
+                    task,
+                    percent: Some(30),
+                } = event
+                {
+                    assert!(canceller.cancel(task));
+                }
+                let done = matches!(event, Event::TaskFinished { .. });
+                events.push(event);
+                if done {
+                    break;
+                }
+            }
+            events
+        });
+        let id = PackageId::new(GemId::Arch, "extra", "gimp");
+        let err = backend.install(id.clone()).await.unwrap_err();
+        assert!(matches!(err, Error::Cancelled));
+        let events = watcher.await.unwrap();
+        assert!(
+            !events.iter().any(|e| matches!(e, Event::Message { .. })),
+            "cancelar no es un error: no debe salir aviso"
+        );
+        assert!(
+            !events.iter().any(|e| matches!(
+                e,
+                Event::Progress {
+                    percent: Some(40),
+                    ..
+                }
+            )),
+            "se detiene en el siguiente paso"
+        );
+        let installed = backend.installed().await.unwrap();
+        assert!(!installed.iter().any(|p| p.id == id));
+    }
+
+    #[tokio::test]
+    async fn cancel_while_waiting_for_confirmation() {
+        let backend = backend();
+        let mut rx = backend.subscribe();
+        let canceller = backend.clone();
+        let watcher = tokio::spawn(async move {
+            while let Ok(event) = rx.recv().await {
+                if let Event::Confirm(req) = event {
+                    assert!(canceller.cancel(req.task));
+                    // La pregunta se descartó: responder ya no hace nada.
+                    return canceller.respond(ConfirmResponse {
+                        id: req.id,
+                        accepted: true,
+                        selected: Vec::new(),
+                    });
+                }
+            }
+            true
+        });
+        let err = backend
+            .install(PackageId::new(GemId::Arch, "aur", "yay-bin"))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::Cancelled));
+        assert!(!watcher.await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn cancel_unknown_task_returns_false() {
+        assert!(!backend().cancel(crate::event::TaskId(u64::MAX)));
+    }
+
+    #[tokio::test]
+    async fn ignored_package_leaves_the_update_list() {
+        let backend = backend();
+        let id = PackageId::new(GemId::Arch, "extra", "firefox");
+        backend.set_ignore_updates(&id, true).await.unwrap();
+        assert!(!backend.updates().await.unwrap().iter().any(|u| u.id == id));
+        let firefox = backend
+            .installed()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|p| p.id == id)
+            .unwrap();
+        assert!(firefox.ignored_updates);
+        backend.set_ignore_updates(&id, false).await.unwrap();
+        assert!(backend.updates().await.unwrap().iter().any(|u| u.id == id));
+    }
+
+    #[tokio::test]
+    async fn downgrade_installs_the_requested_version() {
+        let backend = backend();
+        let id = PackageId::new(GemId::Arch, "extra", "neovim");
+        backend
+            .downgrade(id.clone(), "anterior-1".into())
+            .await
+            .unwrap();
+        let neovim = backend
+            .installed()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|p| p.id == id)
+            .unwrap();
+        assert_eq!(neovim.installed_version.as_deref(), Some("anterior-1"));
+        assert!(
+            neovim.has_update(),
+            "la versión vieja queda con actualización disponible"
+        );
     }
 
     #[tokio::test]

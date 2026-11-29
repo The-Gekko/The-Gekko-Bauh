@@ -2,13 +2,13 @@
 
 use crate::error::{Error, Result};
 use crate::event::{ConfirmResponse, Event, MessageLevel, TaskId, next_id};
-use crate::gem::{Gem, Pending, TaskContext};
+use crate::gem::{CancelFlag, Gem, Pending, TaskContext};
 use crate::model::{
     GemId, HistoryEntry, Package, PackageId, PackageInfo, PackageUpdate, Query, SearchResult,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
 use tokio::task::JoinSet;
 
@@ -22,6 +22,7 @@ pub struct Backend {
     gems: Arc<Vec<Arc<dyn Gem>>>,
     events: broadcast::Sender<Event>,
     pending: Pending,
+    running: Arc<Mutex<HashMap<TaskId, CancelFlag>>>,
 }
 
 impl Backend {
@@ -31,7 +32,28 @@ impl Backend {
             gems: Arc::new(gems),
             events,
             pending: Pending::default(),
+            running: Arc::default(),
         }
+    }
+
+    /// Pide cancelar una tarea en curso. La gem se detiene en el siguiente punto seguro y la tarea
+    /// termina con `TaskFinished { success: false }` sin aviso de error. Si estaba esperando una
+    /// respuesta a `Event::Confirm`, esa pregunta se descarta. Devuelve `false` si la tarea ya terminó.
+    pub fn cancel(&self, task: TaskId) -> bool {
+        let flag = self
+            .running
+            .lock()
+            .ok()
+            .and_then(|running| running.get(&task).cloned());
+        let Some(flag) = flag else {
+            return false;
+        };
+        // Primero se descartan sus preguntas, para que una respuesta que llegue ya no cuente.
+        if let Ok(mut pending) = self.pending.lock() {
+            pending.retain(|_, (owner, _)| *owner != task);
+        }
+        flag.cancel();
+        true
     }
 
     /// Recibe todos los eventos que se emitan a partir de ahora. Se puede llamar varias veces
@@ -47,7 +69,7 @@ impl Backend {
             .lock()
             .ok()
             .and_then(|mut pending| pending.remove(&response.id));
-        sender.is_some_and(|tx| tx.send(response).is_ok())
+        sender.is_some_and(|(_, tx)| tx.send(response).is_ok())
     }
 
     pub fn gem_ids(&self) -> Vec<GemId> {
@@ -77,9 +99,16 @@ impl Backend {
         Fut: Future<Output = Result<T>>,
     {
         let task = TaskId(next_id());
+        let flag = CancelFlag::default();
+        if let Ok(mut running) = self.running.lock() {
+            running.insert(task, flag.clone());
+        }
         let _ = self.events.send(Event::TaskStarted { task, title });
-        let ctx = TaskContext::new(task, self.events.clone(), self.pending.clone());
+        let ctx = TaskContext::new(task, self.events.clone(), self.pending.clone(), flag);
         let result = op(ctx.clone()).await;
+        if let Ok(mut running) = self.running.lock() {
+            running.remove(&task);
+        }
         if let Err(err) = &result
             && !matches!(err, Error::Cancelled)
         {
@@ -208,5 +237,21 @@ impl Backend {
 
     pub async fn history(&self, id: &PackageId) -> Result<Vec<HistoryEntry>> {
         self.gem(id.gem)?.history(id).await
+    }
+
+    /// Marca (`true`) o desmarca un paquete para que no salga en `updates`. No es una tarea: no emite
+    /// `TaskStarted`. Tras llamarlo, `installed` y `search` devuelven el `Package::ignored_updates` nuevo.
+    pub async fn set_ignore_updates(&self, id: &PackageId, ignore: bool) -> Result<()> {
+        self.gem(id.gem)?.set_ignore_updates(id, ignore).await
+    }
+
+    /// Instala `version` (una de las que devuelve `history`) en lugar de la actual.
+    pub async fn downgrade(&self, id: PackageId, version: String) -> Result<()> {
+        let gem = self.gem(id.gem)?;
+        let title = format!("Volviendo {} a {version}", id.name);
+        self.run_task(title, |ctx| async move {
+            gem.downgrade(&id, &version, &ctx).await
+        })
+        .await
     }
 }

@@ -15,6 +15,8 @@ pub enum Error {
     Offline,
     #[error("permiso denegado")]
     PermissionDenied,
+    #[error("{0}")]
+    Unsupported(String),
     #[error("falló el comando {command}: {message}")]
     Command { command: String, message: String },
     #[error("{0}")]
