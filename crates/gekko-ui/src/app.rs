@@ -1,19 +1,33 @@
 //! Ventana principal de `gekko-bauh` (GTK4 + relm4, con `gekko-gems` real o `--mock`).
 
 use crate::confirm::show_confirm_dialog;
+use crate::settings::show_settings_dialog;
 use crate::state::{
-    StatusFilter, UiState, format_flatpak_origin, format_size, is_aur_package, kind_label,
-    origin_badge_text, short_technical_id, supports_package_history, translate_info_key,
+    StatusFilter, UiState, format_flatpak_origin, format_size, gems_changed, is_aur_package,
+    kind_label, origin_badge_text, short_technical_id, supports_package_history,
+    translate_info_key,
 };
 use crate::theme::{ThemeMode, apply_theme, attach_provider};
 use gekko_core::{
-    Backend, Error, Event, GemId, HistoryEntry, MessageLevel, Package, PackageId, PackageInfo,
-    PackageUpdate, SearchResult,
+    Backend, Config, Error, Event, GemId, HistoryEntry, MessageLevel, Package, PackageId,
+    PackageInfo, PackageUpdate, SearchResult,
 };
 use gtk4::prelude::*;
 use relm4::{Component, ComponentParts, ComponentSender};
+use std::fmt;
 use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
+
+/// Envoltorio con `Debug` para enviar un `Backend` reconstruido por el canal de `relm4`.
+pub struct RebuiltBackend(pub Backend);
+
+impl fmt::Debug for RebuiltBackend {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("RebuiltBackend")
+            .field(&self.0.gem_ids())
+            .finish()
+    }
+}
 
 /// Número de filas creadas por lote en `gtk4::ListBox` para mantener la tabla fluida con ~1000+ paquetes.
 pub const PAGE_SIZE: usize = 80;
@@ -27,6 +41,7 @@ pub struct AppInit {
 
 pub struct GekkoApp {
     backend: Backend,
+    config: Config,
     is_mock: bool,
     provider: gtk4::CssProvider,
     state: UiState,
@@ -70,6 +85,9 @@ pub enum AppInput {
         result: Result<(), Error>,
     },
     CancelActiveTask,
+    OpenSettings,
+    SaveSettings(Config),
+    BackendRebuilt(Result<RebuiltBackend, String>),
     SetTheme(ThemeMode),
     ReloadTheme,
     DismissNotice(u64),
@@ -92,12 +110,14 @@ pub enum AppInput {
 
 pub struct AppWidgets {
     subtitle: gtk4::Label,
+    theme_dropdown: gtk4::DropDown,
     upgrade_all_btn: gtk4::Button,
     refresh_btn: gtk4::Button,
     status_all_btn: gtk4::ToggleButton,
     status_installed_btn: gtk4::ToggleButton,
     status_available_btn: gtk4::ToggleButton,
     status_updates_btn: gtk4::ToggleButton,
+    gem_chips_box: gtk4::Box,
     gem_buttons: Vec<(Option<GemId>, gtk4::ToggleButton)>,
     notices_box: gtk4::Box,
     col_pkg_label: gtk4::Label,
@@ -226,28 +246,13 @@ impl Component for GekkoApp {
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
         let AppInit { backend, is_mock } = init;
-        let theme_mode = ThemeMode::Matugen;
+        let config = Config::load_or_default();
+        let theme_mode = ThemeMode::from_config_str(config.ui.theme.as_deref());
         let (provider, palette) = attach_provider(theme_mode);
         let gems = backend.gem_ids();
 
         // Suscripción permanente al flujo de eventos del backend.
-        {
-            let mut rx = backend.subscribe();
-            let tx = sender.input_sender().clone();
-            tokio::spawn(async move {
-                loop {
-                    match rx.recv().await {
-                        Ok(event) => {
-                            if tx.send(AppInput::BackendEvent(event)).is_err() {
-                                break;
-                            }
-                        }
-                        Err(RecvError::Lagged(_)) => continue,
-                        Err(RecvError::Closed) => break,
-                    }
-                }
-            });
-        }
+        spawn_backend_listener(&backend, &sender);
 
         let main_vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
 
@@ -302,6 +307,16 @@ impl Component for GekkoApp {
             });
         }
         header.append(&reload_theme_btn);
+
+        let settings_btn = gtk4::Button::with_label("Ajustes");
+        settings_btn.add_css_class("gekko-btn");
+        {
+            let tx = sender.input_sender().clone();
+            settings_btn.connect_clicked(move |_| {
+                let _ = tx.send(AppInput::OpenSettings);
+            });
+        }
+        header.append(&settings_btn);
 
         let refresh_btn = gtk4::Button::with_label("Refrescar");
         refresh_btn.add_css_class("gekko-btn");
@@ -374,17 +389,19 @@ impl Component for GekkoApp {
         gem_caption.add_css_class("gekko-subtitle");
         second_row.append(&gem_caption);
 
+        let gem_chips_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
         let mut gem_buttons = Vec::new();
         let all_gems_btn = make_gem_chip(None, "Todas", true, &sender);
-        second_row.append(&all_gems_btn);
+        gem_chips_box.append(&all_gems_btn);
         gem_buttons.push((None, all_gems_btn));
 
         for gem in &gems {
             let label = gem_display_name(*gem);
             let btn = make_gem_chip(Some(*gem), label, false, &sender);
-            second_row.append(&btn);
+            gem_chips_box.append(&btn);
             gem_buttons.push((Some(*gem), btn));
         }
+        second_row.append(&gem_chips_box);
 
         if is_mock {
             let spacer = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
@@ -629,6 +646,7 @@ impl Component for GekkoApp {
 
         let mut model = Self {
             backend,
+            config,
             is_mock,
             provider,
             state: UiState::new(theme_mode, palette.source_label),
@@ -648,12 +666,14 @@ impl Component for GekkoApp {
 
         let widgets = AppWidgets {
             subtitle,
+            theme_dropdown,
             upgrade_all_btn,
             refresh_btn,
             status_all_btn,
             status_installed_btn,
             status_available_btn,
             status_updates_btn,
+            gem_chips_box,
             gem_buttons,
             notices_box,
             col_pkg_label,
@@ -852,8 +872,88 @@ impl Component for GekkoApp {
                     self.logs_rev += 1;
                 }
             }
+            AppInput::OpenSettings => {
+                let cfg = Config::load_or_default();
+                self.config = cfg.clone();
+                show_settings_dialog(root, cfg, sender);
+            }
+            AppInput::SaveSettings(new_config) => {
+                let rebuild_gems = gems_changed(&self.config, &new_config);
+                let tray_changed = rebuild_gems || self.config.updates != new_config.updates;
+                if let Err(err) = new_config.save() {
+                    self.state.push_notice(
+                        MessageLevel::Error,
+                        "Error al guardar ajustes",
+                        err.to_string(),
+                    );
+                    self.notices_rev += 1;
+                    self.logs_rev += 1;
+                    return;
+                }
+
+                self.config = new_config;
+                let next_theme = ThemeMode::from_config_str(self.config.ui.theme.as_deref());
+                self.state.theme_mode = next_theme;
+                let palette = apply_theme(&self.provider, next_theme);
+                self.state.theme_source = palette.source_label;
+
+                let notice_body = if tray_changed {
+                    "Cambios guardados en config.toml. Reinicia la bandeja (gekko-bauh-tray) para que aplique los cambios."
+                } else {
+                    "Cambios guardados en config.toml."
+                };
+                self.state
+                    .push_notice(MessageLevel::Info, "Ajustes guardados", notice_body);
+                self.notices_rev += 1;
+                self.logs_rev += 1;
+
+                if rebuild_gems {
+                    if self.is_mock {
+                        self.spawn_refresh(&sender);
+                    } else {
+                        let tx = sender.input_sender().clone();
+                        tokio::spawn(async move {
+                            let res = gekko_gems::backend()
+                                .await
+                                .map(RebuiltBackend)
+                                .map_err(|err| err.to_string());
+                            let _ = tx.send(AppInput::BackendRebuilt(res));
+                        });
+                    }
+                }
+            }
+            AppInput::BackendRebuilt(result) => match result {
+                Ok(RebuiltBackend(new_backend)) => {
+                    self.backend = new_backend;
+                    spawn_backend_listener(&self.backend, &sender);
+                    let active_gems = self.backend.gem_ids();
+                    if self
+                        .state
+                        .selected_gem
+                        .is_some_and(|gem| !active_gems.contains(&gem))
+                    {
+                        self.state.selected_gem = None;
+                    }
+                    self.filters_rev += 1;
+                    self.list_rev += 1;
+                    self.spawn_refresh(&sender);
+                }
+                Err(err) => {
+                    self.state.push_notice(
+                        MessageLevel::Warning,
+                        "No se pudo recargar el backend",
+                        err,
+                    );
+                    self.notices_rev += 1;
+                    self.logs_rev += 1;
+                }
+            },
             AppInput::SetTheme(mode) => {
+                if self.state.theme_mode == mode {
+                    return;
+                }
                 self.state.theme_mode = mode;
+                self.config.ui.theme = Some(mode.as_config_str().to_owned());
                 let palette = apply_theme(&self.provider, mode);
                 self.state.theme_source = palette.source_label;
             }
@@ -938,6 +1038,10 @@ impl Component for GekkoApp {
             self.state.theme_source,
             self.mode_badge()
         ));
+        let theme_idx = self.state.theme_mode.to_index();
+        if widgets.theme_dropdown.selected() != theme_idx {
+            widgets.theme_dropdown.set_selected(theme_idx);
+        }
 
         let update_count = self.state.updates.len();
         widgets
@@ -970,6 +1074,31 @@ impl Component for GekkoApp {
                 &widgets.status_updates_btn,
                 self.state.status_filter == StatusFilter::Updates,
             );
+
+            let active_gems = self.backend.gem_ids();
+            let current_chip_gems: Vec<GemId> = widgets
+                .gem_buttons
+                .iter()
+                .filter_map(|(gem, _)| *gem)
+                .collect();
+            if current_chip_gems != active_gems {
+                clear_box(&widgets.gem_chips_box);
+                widgets.gem_buttons.clear();
+                let all_btn =
+                    make_gem_chip(None, "Todas", self.state.selected_gem.is_none(), &sender);
+                widgets.gem_chips_box.append(&all_btn);
+                widgets.gem_buttons.push((None, all_btn));
+                for gem in &active_gems {
+                    let btn = make_gem_chip(
+                        Some(*gem),
+                        gem_display_name(*gem),
+                        self.state.selected_gem == Some(*gem),
+                        &sender,
+                    );
+                    widgets.gem_chips_box.append(&btn);
+                    widgets.gem_buttons.push((Some(*gem), btn));
+                }
+            }
 
             for (gem, btn) in &widgets.gem_buttons {
                 set_toggle_silent(btn, *gem == self.state.selected_gem);
@@ -1754,6 +1883,25 @@ fn clear_list_box(list: &gtk4::ListBox) {
     while let Some(child) = list.first_child() {
         list.remove(&child);
     }
+}
+
+/// Suscribe una tarea asíncrona al flujo de eventos del `Backend` actual.
+fn spawn_backend_listener(backend: &Backend, sender: &ComponentSender<GekkoApp>) {
+    let mut rx = backend.subscribe();
+    let tx = sender.input_sender().clone();
+    tokio::spawn(async move {
+        loop {
+            match rx.recv().await {
+                Ok(event) => {
+                    if tx.send(AppInput::BackendEvent(event)).is_err() {
+                        break;
+                    }
+                }
+                Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Closed) => break,
+            }
+        }
+    });
 }
 
 /// Si una transacción (`install`, `uninstall`, `upgrade`, `downgrade`) termina bien,

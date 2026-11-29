@@ -2,8 +2,9 @@
 
 use crate::theme::ThemeMode;
 use gekko_core::{
-    ConfirmOption, ConfirmRequest, ConfirmResponse, Event, GemId, HistoryEntry, MessageLevel,
-    Package, PackageId, PackageInfo, PackageKind, PackageUpdate, Query, SearchResult, TaskId,
+    Config, ConfirmOption, ConfirmRequest, ConfirmResponse, Event, GemId, HistoryEntry,
+    MessageLevel, Package, PackageId, PackageInfo, PackageKind, PackageUpdate, Query, SearchResult,
+    TaskId,
 };
 use std::collections::HashSet;
 
@@ -533,6 +534,40 @@ pub fn kind_label(kind: PackageKind) -> &'static str {
         PackageKind::Library => "Biblioteca",
         PackageKind::Runtime => "Runtime",
         PackageKind::Other => "Paquete",
+    }
+}
+
+/// Convierte la selección de gems de la ventana de ajustes al formato de `Config::gems`.
+///
+/// Cuando están marcadas todas las fuentes conocidas (`GemId::ALL`), devuelve `None`
+/// (que en `config.toml` significa «todas las disponibles en el sistema»).
+pub fn gems_to_config(selected: &[GemId]) -> Option<Vec<String>> {
+    let ordered: Vec<String> = GemId::ALL
+        .iter()
+        .filter(|gem| selected.contains(gem))
+        .map(|gem| gem.as_str().to_owned())
+        .collect();
+    if ordered.len() == GemId::ALL.len() {
+        None
+    } else {
+        Some(ordered)
+    }
+}
+
+/// Indica si cambió qué gems están habilitadas entre dos configuraciones (inmune al orden).
+pub fn gems_changed(before: &Config, after: &Config) -> bool {
+    GemId::ALL
+        .iter()
+        .any(|&gem| before.gem_enabled(gem) != after.gem_enabled(gem))
+}
+
+/// Normaliza la elección de idioma (`None` para automático/vacío, o el código limpio).
+pub fn normalize_locale_choice(choice: Option<&str>) -> Option<String> {
+    let trimmed = choice?.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+        None
+    } else {
+        Some(trimmed.to_owned())
     }
 }
 
@@ -1235,5 +1270,40 @@ mod tests {
             "Tamaño instalado"
         );
         assert_eq!(translate_info_key("info.distribution"), "Distribución");
+    }
+
+    #[test]
+    fn settings_helpers_map_gems_and_locale() {
+        // Todas seleccionadas -> None ("todas")
+        assert_eq!(gems_to_config(&GemId::ALL), None);
+
+        // Subconjunto -> lista ordenada en formato estable de GemId::as_str
+        assert_eq!(
+            gems_to_config(&[GemId::Flatpak, GemId::Arch]),
+            Some(vec!["arch".into(), "flatpak".into()])
+        );
+
+        // Comparación inmune al orden (p. ej. lista migrada desde YAML de Python)
+        let migrated = Config {
+            gems: Some(vec!["appimage".into(), "arch".into(), "flatpak".into()]),
+            ..Config::default()
+        };
+        let reordered = Config {
+            gems: Some(vec!["arch".into(), "flatpak".into(), "appimage".into()]),
+            ..Config::default()
+        };
+        let all_gems = Config::default();
+        let only_arch = Config {
+            gems: Some(vec!["arch".into()]),
+            ..Config::default()
+        };
+        assert!(!gems_changed(&migrated, &reordered));
+        assert!(gems_changed(&migrated, &all_gems));
+        assert!(gems_changed(&all_gems, &only_arch));
+
+        assert_eq!(normalize_locale_choice(None), None);
+        assert_eq!(normalize_locale_choice(Some("")), None);
+        assert_eq!(normalize_locale_choice(Some(" auto ")), None);
+        assert_eq!(normalize_locale_choice(Some(" es ")), Some("es".into()));
     }
 }

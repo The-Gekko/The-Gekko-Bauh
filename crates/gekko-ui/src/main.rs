@@ -2,18 +2,20 @@
 
 mod app;
 mod confirm;
+mod settings;
 mod state;
 mod theme;
 
 use app::{AppInit, GekkoApp, PAGE_SIZE, build_package_row};
 use gekko_core::{
-    Backend, ConfirmOption, ConfirmRequest, Error, Event, GemId, MessageLevel, PackageId, Query,
-    RequestId, TaskId,
+    Backend, Config, ConfirmOption, ConfirmRequest, Error, Event, GemId, MessageLevel, PackageId,
+    Query, RequestId, TaskId,
 };
+use gtk4::prelude::GtkWindowExt;
 use relm4::RelmApp;
 use state::{
-    ConfirmOptionKind, UiState, build_confirm_response, classify_confirm_option, is_aur_package,
-    is_pkgbuild_review, origin_badge_text, supports_package_history,
+    ConfirmOptionKind, UiState, build_confirm_response, classify_confirm_option, gems_to_config,
+    is_aur_package, is_pkgbuild_review, origin_badge_text, supports_package_history,
 };
 use std::cell::RefCell;
 use std::process::ExitCode;
@@ -83,6 +85,16 @@ fn run_self_test(rt: &tokio::runtime::Runtime, mock_only: bool) -> ExitCode {
         eprintln!("Errores de CSS en GTK4: {:?}", css_errors.borrow());
         return ExitCode::FAILURE;
     }
+
+    // 1b. Verificar creación de la ventana GTK4 de ajustes y mapeos de `Config` sin escribir en disco.
+    let settings_win = settings::build_settings_window(None, &Config::default(), None);
+    assert_eq!(settings_win.title().as_deref(), Some("Ajustes"));
+    assert_eq!(gems_to_config(&GemId::ALL), None);
+    assert_eq!(
+        ThemeMode::from_config_str(Some("aurora")),
+        ThemeMode::Aurora
+    );
+    println!("[SETTINGS OK] ventana GTK4 de ajustes y mapeo de Config verificados");
 
     // 2. Verificar todos los flujos del mock (install, error, uninstall, upgrade, ignore, downgrade, cancel).
     let mock_result = rt.block_on(verify_mock_flows());

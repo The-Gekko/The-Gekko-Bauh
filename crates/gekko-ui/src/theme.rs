@@ -53,6 +53,28 @@ impl ThemeMode {
             ThemeMode::Light => 2,
         }
     }
+
+    /// Valor estable para guardar en `config.toml` (`ui.theme`).
+    pub fn as_config_str(self) -> &'static str {
+        match self {
+            ThemeMode::Matugen => "matugen",
+            ThemeMode::Aurora => "aurora",
+            ThemeMode::Light => "light",
+        }
+    }
+
+    /// Interpreta `ui.theme` desde `config.toml` (por omisión: `Matugen`).
+    pub fn from_config_str(value: Option<&str>) -> Self {
+        match value.map(str::trim) {
+            Some(v) if v.eq_ignore_ascii_case("aurora") || v.eq_ignore_ascii_case("dark") => {
+                ThemeMode::Aurora
+            }
+            Some(v) if v.eq_ignore_ascii_case("light") || v.eq_ignore_ascii_case("claro") => {
+                ThemeMode::Light
+            }
+            _ => ThemeMode::Matugen,
+        }
+    }
 }
 
 /// Paleta resuelta en formato hexadecimal `#RRGGBB`.
@@ -986,5 +1008,29 @@ mod tests {
         );
         assert_eq!(normalize_color("white"), Some("#FFFFFF".into()));
         assert_eq!(normalize_color("oklab(0.5 0.1 -0.1)"), None);
+    }
+
+    #[test]
+    fn maps_theme_mode_to_and_from_config_str() {
+        assert_eq!(ThemeMode::Matugen.as_config_str(), "matugen");
+        assert_eq!(ThemeMode::Aurora.as_config_str(), "aurora");
+        assert_eq!(ThemeMode::Light.as_config_str(), "light");
+
+        assert_eq!(ThemeMode::from_config_str(None), ThemeMode::Matugen);
+        assert_eq!(
+            ThemeMode::from_config_str(Some("matugen")),
+            ThemeMode::Matugen
+        );
+        assert_eq!(
+            ThemeMode::from_config_str(Some("aurora")),
+            ThemeMode::Aurora
+        );
+        assert_eq!(ThemeMode::from_config_str(Some("DARK")), ThemeMode::Aurora);
+        assert_eq!(ThemeMode::from_config_str(Some("light")), ThemeMode::Light);
+        assert_eq!(ThemeMode::from_config_str(Some("claro")), ThemeMode::Light);
+        assert_eq!(
+            ThemeMode::from_config_str(Some("desconocido")),
+            ThemeMode::Matugen
+        );
     }
 }
