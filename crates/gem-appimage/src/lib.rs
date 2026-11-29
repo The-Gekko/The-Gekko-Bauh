@@ -1,0 +1,484 @@
+//! Gem de AppImage.
+//!
+//! Esta primera parte no depende del catálogo de la versión Python (`vinifmor/bauh-files`), que dejó
+//! de actualizarse el 2026-09-28:
+//!
+//! - lee las instaladas en el formato de Python (`store`), así que lo ya instalado aparece tal cual;
+//! - busca actualizaciones con la información que cada AppImage trae dentro (`elf`, `update`):
+//!   el `.zsync` publicado dice el SHA-1 del archivo nuevo, y se compara con el instalado;
+//! - actualiza descargando el archivo nuevo y comprobando ese SHA-1 antes de reemplazar nada;
+//! - quita las instaladas (directorio, `.desktop` y symlink).
+//!
+//! Instalar desde un catálogo o importar un archivo llegan después.
+//!
+//! Todo es del usuario: no hace falta root.
+
+mod elf;
+mod ignored;
+mod remote;
+mod store;
+mod update;
+
+use std::path::{Path, PathBuf};
+
+use async_trait::async_trait;
+use gekko_core::{
+    Error, Gem, GemId, HistoryEntry, InfoField, Package, PackageId, PackageInfo, PackageKind,
+    PackageUpdate, Query, Result, SearchResult, TaskContext,
+};
+
+pub use store::clean_name;
+
+/// Instalada por gekko-bauh (o por la versión Python) desde una fuente conocida.
+pub const ORIGIN: &str = "appimage";
+/// Importada a mano desde un archivo.
+pub const ORIGIN_IMPORTED: &str = "imported";
+
+#[derive(Debug, Default)]
+pub struct AppImageGem;
+
+impl AppImageGem {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+async fn blocking<T, F>(op: F) -> Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T> + Send + 'static,
+{
+    tokio::task::spawn_blocking(op)
+        .await
+        .map_err(|err| Error::Other(err.to_string()))?
+}
+
+fn root() -> Result<PathBuf> {
+    store::install_root().ok_or_else(|| Error::Other("no hay $HOME".into()))
+}
+
+fn apps_dir() -> Result<PathBuf> {
+    store::applications_dir().ok_or_else(|| Error::Other("no hay $HOME".into()))
+}
+
+fn io_err(path: &Path, err: std::io::Error) -> Error {
+    Error::Other(format!("{}: {err}", path.display()))
+}
+
+fn origin_of(installed: &store::Installed) -> &'static str {
+    if installed.record.imported {
+        ORIGIN_IMPORTED
+    } else {
+        ORIGIN
+    }
+}
+
+fn package_id(installed: &store::Installed) -> PackageId {
+    PackageId::new(GemId::AppImage, origin_of(installed), installed.key.clone())
+}
+
+fn to_package(installed: &store::Installed, ignored: bool) -> Package {
+    let version = installed
+        .record
+        .version
+        .clone()
+        .unwrap_or_else(|| "-".into());
+    Package {
+        id: package_id(installed),
+        display_name: installed.record.name.clone(),
+        summary: installed.record.description.clone(),
+        kind: PackageKind::App,
+        installed_version: Some(version.clone()),
+        latest_version: Some(version),
+        icon: installed.record.icon_path.clone(),
+        installed_size: installed
+            .file
+            .as_ref()
+            .and_then(|f| std::fs::metadata(f).ok())
+            .map(|m| m.len()),
+        ignored_updates: ignored,
+    }
+}
+
+fn find(id: &PackageId) -> Result<store::Installed> {
+    store::find(&root()?, &id.name).ok_or_else(|| Error::PackageNotFound(id.clone()))
+}
+
+/// Cómo se actualiza esta instalada, con una clave para la caché de lo publicado:
+/// 1. lo que dice su archivo (`.upd_info`);
+/// 2. si no dice nada útil (vacío, `guess`…), lo que se deduce de la URL con que se descargó.
+fn update_info(installed: &store::Installed) -> Option<(String, update::UpdateInfo)> {
+    if let Some(text) = installed.file.as_deref().and_then(elf::update_information)
+        && let Some(info) = update::parse(&text)
+    {
+        return Some((text, info));
+    }
+    let url = installed.record.url_download.as_deref()?;
+    let info = update::from_download_url(url, installed.record.version.as_deref()?)?;
+    Some((format!("url|{url}"), info))
+}
+
+/// ¿Lo publicado es distinto de lo instalado? Con SHA-1, se compara el contenido; sin él, el nombre
+/// del archivo (que lleva la versión: así se dedujo el patrón).
+fn is_outdated(published: &remote::Published, file: &Path) -> std::io::Result<bool> {
+    match &published.sha1 {
+        Some(sha1) => Ok(remote::local_sha1(file)? != *sha1),
+        None => {
+            Ok(published.filename.as_deref() != file.file_name().and_then(|name| name.to_str()))
+        }
+    }
+}
+
+fn field(key: &str, value: impl Into<String>) -> InfoField {
+    InfoField {
+        key: key.into(),
+        value: value.into(),
+    }
+}
+
+/// El nombre del archivo nuevo: del `.zsync` o de la URL. Un solo componente, terminado en
+/// `.AppImage`, que no empiece con punto.
+fn new_file_name(published: &remote::Published) -> Option<String> {
+    let name = published
+        .filename
+        .clone()
+        .or_else(|| published.download_url.rsplit('/').next().map(str::to_owned))?;
+    let ok = !name.starts_with('.')
+        && !name.contains('/')
+        && name.len() <= 255
+        && name.to_ascii_lowercase().ends_with(".appimage");
+    ok.then_some(name)
+}
+
+async fn download(url: &str, dest: &Path, ctx: &TaskContext) -> Result<()> {
+    let mut child = tokio::process::Command::new("curl")
+        .args([
+            "--fail",
+            "--location",
+            "--silent",
+            "--show-error",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--user-agent",
+            "gekko-bauh",
+            "--output",
+        ])
+        .arg(dest)
+        .arg("--")
+        .arg(url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|err| Error::Other(format!("curl: {err}")))?;
+    let mut stderr = child.stderr.take();
+    tokio::select! {
+        status = child.wait() => {
+            let status = status.map_err(|err| Error::Other(format!("curl: {err}")))?;
+            if status.success() {
+                return Ok(());
+            }
+            let mut message = String::new();
+            if let Some(stderr) = stderr.as_mut() {
+                use tokio::io::AsyncReadExt;
+                let _ = stderr.read_to_string(&mut message).await;
+            }
+            Err(Error::Command { command: "curl".into(), message: message.trim().to_owned() })
+        }
+        _ = ctx.cancelled() => Err(Error::Cancelled),
+    }
+}
+
+/// Descarga la versión publicada, la comprueba y reemplaza la instalada.
+async fn upgrade_one(installed: store::Installed, ctx: &TaskContext) -> Result<()> {
+    let name = installed.record.name.clone();
+    let Some(old_file) = installed.file.clone() else {
+        return Err(Error::Other(format!(
+            "{name}: no se encontró su archivo .AppImage"
+        )));
+    };
+    let Some((_, info)) = update_info(&installed) else {
+        return Err(Error::Unsupported(format!(
+            "{name} no trae información de actualización"
+        )));
+    };
+
+    ctx.substatus(format!("Consultando la versión publicada de {name}"));
+    let published = blocking(move || remote::fetch(&info).map_err(Error::Other)).await?;
+    let outdated = {
+        let (file, published) = (old_file.clone(), published.clone());
+        blocking(move || is_outdated(&published, &file).map_err(|err| io_err(&file, err))).await?
+    };
+    if !outdated {
+        ctx.log(format!("{name} ya está en la versión publicada"));
+        return Ok(());
+    }
+    let file_name = new_file_name(&published).ok_or_else(|| {
+        Error::Other(format!(
+            "{name}: el nombre del archivo publicado no es válido"
+        ))
+    })?;
+
+    ctx.check_cancelled()?;
+    let part = installed.dir.join(format!(".{file_name}.part"));
+    ctx.substatus(format!("Descargando {file_name}"));
+    ctx.log(format!("descargando {}", published.download_url));
+    if let Err(err) = download(&published.download_url, &part, ctx).await {
+        let _ = std::fs::remove_file(&part);
+        return Err(err);
+    }
+
+    match &published.sha1 {
+        Some(expected) => {
+            ctx.substatus(format!("Comprobando {file_name}"));
+            let downloaded = {
+                let part = part.clone();
+                blocking(move || remote::sha1_file(&part).map_err(|err| io_err(&part, err)))
+                    .await?
+            };
+            if downloaded != *expected {
+                let _ = std::fs::remove_file(&part);
+                return Err(Error::Other(format!(
+                    "{file_name}: el SHA-1 de la descarga no coincide con el publicado; no se instaló"
+                )));
+            }
+        }
+        None => ctx.log(format!(
+            "{file_name}: el release no publica un .zsync con su SHA-1; se confía en la descarga por HTTPS"
+        )),
+    }
+
+    let new_file = installed.dir.join(&file_name);
+    let apps = apps_dir()?;
+    blocking(move || {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o755))
+            .map_err(|err| io_err(&part, err))?;
+        std::fs::rename(&part, &new_file).map_err(|err| io_err(&new_file, err))?;
+        if old_file != new_file {
+            std::fs::remove_file(&old_file).map_err(|err| io_err(&old_file, err))?;
+            let entry = store::desktop_entry_path(&apps, &installed.record);
+            store::retarget_desktop_entry(&entry, &old_file, &new_file)
+                .map_err(|err| io_err(&entry, err))?;
+            store::retarget_symlink(&installed, &new_file).map_err(|err| io_err(&new_file, err))?;
+        }
+        let mut record = installed.record.clone();
+        record.version = Some(published.version);
+        record.url_download = Some(published.download_url);
+        store::write_record(&installed.dir, &record).map_err(|err| io_err(&installed.dir, err))
+    })
+    .await?;
+    ctx.log(format!("{name} actualizada"));
+    Ok(())
+}
+
+#[async_trait]
+impl Gem for AppImageGem {
+    fn id(&self) -> GemId {
+        GemId::AppImage
+    }
+
+    async fn can_work(&self) -> Result<()> {
+        if !matches!(std::env::consts::ARCH, "x86_64" | "aarch64") {
+            return Err(Error::GemUnavailable(
+                GemId::AppImage,
+                "AppImage solo en x86_64 y aarch64".into(),
+            ));
+        }
+        if !Path::new("/usr/bin/curl").exists() {
+            return Err(Error::GemUnavailable(GemId::AppImage, "falta curl".into()));
+        }
+        Ok(())
+    }
+
+    async fn search(&self, query: &Query, ctx: &TaskContext) -> Result<SearchResult> {
+        // Sin catálogo todavía: se busca entre las instaladas.
+        let text = query.text.trim().to_lowercase();
+        let installed = self.installed(ctx).await?;
+        let mut found: Vec<Package> = installed
+            .into_iter()
+            .filter(|p| {
+                p.display_name.to_lowercase().contains(&text)
+                    || p.summary
+                        .as_deref()
+                        .is_some_and(|s| s.to_lowercase().contains(&text))
+            })
+            .collect();
+        if let Some(limit) = query.limit {
+            found.truncate(limit);
+        }
+        Ok(SearchResult {
+            installed: found,
+            available: Vec::new(),
+        })
+    }
+
+    async fn installed(&self, _ctx: &TaskContext) -> Result<Vec<Package>> {
+        let root = root()?;
+        blocking(move || {
+            let ignored = ignored::read(&ignored::default_path()).unwrap_or_default();
+            Ok(store::list(&root)
+                .iter()
+                .map(|i| to_package(i, ignored.contains(&i.record.name)))
+                .collect())
+        })
+        .await
+    }
+
+    async fn updates(&self, ctx: &TaskContext) -> Result<Vec<PackageUpdate>> {
+        let root = root()?;
+        let log = ctx.clone();
+        blocking(move || {
+            let ignored = ignored::read(&ignored::default_path()).unwrap_or_default();
+            let mut out = Vec::new();
+            for installed in store::list(&root) {
+                if ignored.contains(&installed.record.name) {
+                    continue;
+                }
+                let (Some(file), Some((text, info))) =
+                    (installed.file.clone(), update_info(&installed))
+                else {
+                    continue;
+                };
+                // Un remoto caído no debe esconder las actualizaciones de las demás.
+                let published = match remote::published(&text, &info, remote::REMOTE_TTL) {
+                    Ok(published) => published,
+                    Err(err) => {
+                        log.log(format!("[appimage] {}: {err}", installed.record.name));
+                        continue;
+                    }
+                };
+                match is_outdated(&published, &file) {
+                    Ok(false) => {}
+                    Ok(true) => out.push(PackageUpdate {
+                        id: package_id(&installed),
+                        from_version: installed
+                            .record
+                            .version
+                            .clone()
+                            .unwrap_or_else(|| "-".into()),
+                        to_version: published.version,
+                    }),
+                    Err(err) => log.log(format!("[appimage] {}: {err}", file.display())),
+                }
+            }
+            Ok(out)
+        })
+        .await
+    }
+
+    async fn install(&self, _id: &PackageId, _ctx: &TaskContext) -> Result<()> {
+        Err(Error::Unsupported(
+            "instalar AppImage desde un catálogo todavía no está".into(),
+        ))
+    }
+
+    async fn uninstall(&self, id: &PackageId, ctx: &TaskContext) -> Result<()> {
+        let installed = find(id)?;
+        let apps = apps_dir()?;
+        ctx.substatus(format!("Quitando {}", installed.record.name));
+        let dir = installed.dir.clone();
+        blocking(move || store::remove(&installed, &apps).map_err(|err| io_err(&dir, err))).await
+    }
+
+    async fn upgrade(&self, ids: &[PackageId], ctx: &TaskContext) -> Result<()> {
+        let total = ids.len();
+        for (done, id) in ids.iter().enumerate() {
+            ctx.check_cancelled()?;
+            let installed = find(id)?;
+            ctx.status(format!("Actualizando {}", installed.record.name));
+            ctx.progress(u8::try_from(done * 100 / total.max(1)).ok());
+            upgrade_one(installed, ctx).await?;
+        }
+        ctx.progress(Some(100));
+        Ok(())
+    }
+
+    async fn info(&self, id: &PackageId) -> Result<PackageInfo> {
+        let installed = find(id)?;
+        blocking(move || {
+            let mut fields = vec![field("info.origin", origin_of(&installed))];
+            if let Some(version) = &installed.record.version {
+                fields.push(field("info.version", version));
+            }
+            if let Some(file) = &installed.file {
+                fields.push(field("info.file", file.to_string_lossy()));
+            }
+            let source = match update_info(&installed) {
+                Some((_, update::UpdateInfo::GithubAsset { owner, repo, .. })) => {
+                    format!("GitHub {owner}/{repo} (por la URL de descarga)")
+                }
+                Some((text, _)) => text,
+                None => "—".into(),
+            };
+            fields.push(field("info.update_source", source));
+            Ok(PackageInfo {
+                description: installed.record.description.clone(),
+                homepage: installed.record.repository.clone(),
+                license: installed.record.license.clone(),
+                screenshots: Vec::new(),
+                fields,
+            })
+        })
+        .await
+    }
+
+    async fn history(&self, _id: &PackageId) -> Result<Vec<HistoryEntry>> {
+        Ok(Vec::new())
+    }
+
+    async fn set_ignore_updates(&self, id: &PackageId, ignore: bool) -> Result<()> {
+        let installed = find(id)?;
+        let path = ignored::default_path();
+        blocking(move || {
+            ignored::set(&path, &installed.record.name, ignore).map_err(|err| io_err(&path, err))
+        })
+        .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_file_names_are_single_components() {
+        let published = |filename: Option<&str>, url: &str| remote::Published {
+            version: "1".into(),
+            sha1: None,
+            download_url: url.into(),
+            filename: filename.map(str::to_owned),
+        };
+        assert_eq!(
+            new_file_name(&published(Some("App-2.AppImage"), "https://x/y")).as_deref(),
+            Some("App-2.AppImage")
+        );
+        assert_eq!(
+            new_file_name(&published(None, "https://x/App-3-x86_64.AppImage")).as_deref(),
+            Some("App-3-x86_64.AppImage")
+        );
+        for bad in ["../evil.AppImage", ".hidden.AppImage", "app.sh"] {
+            assert_eq!(
+                new_file_name(&published(Some(bad), "https://x/y")),
+                None,
+                "{bad}"
+            );
+        }
+    }
+
+    /// Contra lo instalado en este equipo: `cargo test -p gem-appimage -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore = "lee ~/.local/share/gekko-bauh/appimage"]
+    async fn lists_real_installations() {
+        let gem = AppImageGem::new();
+        let ctx = TaskContext::detached();
+        for package in gem.installed(&ctx).await.unwrap() {
+            println!("{:?} {:?}", package.id, package.installed_version);
+            println!("{:?}", gem.info(&package.id).await.unwrap().fields);
+        }
+        println!("updates: {:?}", gem.updates(&ctx).await.unwrap());
+    }
+}

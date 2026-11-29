@@ -1,0 +1,22 @@
+[package]
+name = "gem-appimage"
+description = "Gem de AppImage de gekko-bauh: instaladas, actualizaciones por la información incrustada"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+gekko-core.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json = "1"
+sha1 = "0.10"
+tokio = { workspace = true, features = ["process", "io-util", "fs"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

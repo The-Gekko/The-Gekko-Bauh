@@ -42,6 +42,13 @@ pub async fn available_with(config: &Config) -> Result<Vec<Arc<dyn Gem>>> {
         }
     }
 
+    if config.gem_enabled(GemId::AppImage) {
+        let appimage = gem_appimage::AppImageGem::new();
+        if appimage.can_work().await.is_ok() {
+            gems.push(Arc::new(appimage));
+        }
+    }
+
     if !gems.is_empty() {
         return Ok(gems);
     }

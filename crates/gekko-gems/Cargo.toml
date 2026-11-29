@@ -12,6 +12,7 @@ gekko-core.workspace = true
 gem-arch.workspace = true
 gem-flatpak.workspace = true
 gem-eopkg.workspace = true
+gem-appimage.workspace = true
 
 [lints]
 workspace = true
