@@ -1,0 +1,23 @@
+[package]
+name = "gem-arch"
+description = "Gem de Arch Linux para gekko-bauh: repositorios de pacman (libalpm) y AUR"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+gekko-core.workspace = true
+async-trait.workspace = true
+tokio.workspace = true
+alpm = "5"
+alpm-utils = "5"
+pacmanconf = "3"
+raur = "8"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

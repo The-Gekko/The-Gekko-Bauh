@@ -18,6 +18,8 @@ allow = [
     "Apache-2.0 WITH LLVM-exception",
     "BSD-2-Clause",
     "BSD-3-Clause",
+    # Lista de certificados raíz de Mozilla (webpki-root-certs, vía reqwest en raur).
+    "CDLA-Permissive-2.0",
     "ISC",
     "MPL-2.0",
     "Unicode-3.0",
@@ -25,8 +27,33 @@ allow = [
     "Zlib",
 ]
 confidence-threshold = 0.9
-# Las licencias GPL se usan en cuanto entre el crate alpm (fase 1); no avisar mientras tanto.
 unused-allowed-license = "allow"
+
+# Las crates de alpm.rs declaran "GPL-3.0", identificador SPDX obsoleto; su LICENSE es la GPL-3.0.
+[[licenses.clarify]]
+crate = "alpm"
+expression = "GPL-3.0-only"
+license-files = []
+
+[[licenses.clarify]]
+crate = "alpm-sys"
+expression = "GPL-3.0-only"
+license-files = []
+
+[[licenses.clarify]]
+crate = "alpm-utils"
+expression = "GPL-3.0-only"
+license-files = []
+
+[[licenses.clarify]]
+crate = "cini"
+expression = "GPL-3.0-only"
+license-files = []
+
+[[licenses.clarify]]
+crate = "pacmanconf"
+expression = "GPL-3.0-only"
+license-files = []
 
 [bans]
 multiple-versions = "warn"
