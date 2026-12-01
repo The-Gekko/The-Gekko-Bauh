@@ -441,14 +441,28 @@ pub fn translate_info_key(key: &str) -> &str {
         "info.distribution" => "Distribución",
         "info.file" => "Archivo",
         "info.update_source" => "Fuente de actualización",
+        "info.repository" => "Repositorio",
+        "info.branch" => "Rama",
+        "info.last_commit" => "Último commit",
+        "info.stars" => "Estrellas",
+        "info.archived" => "Archivado",
         other => other,
     }
 }
 
+/// Traduce una clave de `InfoField` teniendo en cuenta el contexto de la gem.
+/// En GitHub, `info.file` representa la ruta local del clon.
+pub fn translate_info_key_for_gem(gem: GemId, key: &str) -> &str {
+    match (gem, key) {
+        (GemId::Github, "info.file") => "Ruta del clon",
+        _ => translate_info_key(key),
+    }
+}
+
 /// Indica si esta gem ofrece historial de versiones por paquete.
-/// `eopkg` y `appimage` no guardan historial por paquete.
+/// `eopkg`, `appimage` y `github` no guardan historial por paquete.
 pub fn supports_package_history(gem: GemId) -> bool {
-    !matches!(gem, GemId::Eopkg | GemId::AppImage)
+    !matches!(gem, GemId::Eopkg | GemId::AppImage | GemId::Github)
 }
 
 /// Indica si el paquete proviene directamente del AUR (`GemId::Arch` con `origin == "aur"`).
@@ -469,6 +483,30 @@ pub fn format_appimage_origin(origin: &str) -> String {
         "AppImage".into()
     } else {
         origin.to_string()
+    }
+}
+
+/// Formatea el origen de GitHub (`github` → `GitHub`).
+pub fn format_github_origin(origin: &str) -> String {
+    if origin.eq_ignore_ascii_case("github") {
+        "GitHub".into()
+    } else {
+        origin.to_string()
+    }
+}
+
+/// Pista contextual para la barra de búsqueda según el modo y la gem seleccionada.
+pub fn search_placeholder_text(is_mock: bool, selected_gem: Option<GemId>) -> &'static str {
+    if is_mock {
+        return "Buscar paquetes por nombre o descripción…";
+    }
+    match selected_gem {
+        Some(GemId::Github) => "Buscar en GitHub: escribe dueño/repo o gh:texto…",
+        Some(GemId::Arch) => "Buscar en repositorios oficiales y AUR (Enter o escribe 2+ letras)…",
+        None => "Buscar paquetes (para GitHub escribe dueño/repo o gh:texto)…",
+        Some(GemId::Flatpak | GemId::Eopkg | GemId::AppImage) => {
+            "Buscar paquetes por nombre o descripción…"
+        }
     }
 }
 
@@ -516,7 +554,7 @@ pub fn origin_badge_text(id: &PackageId) -> String {
             }
         }
         GemId::AppImage => format_appimage_origin(&id.origin),
-        _ => id.origin.clone(),
+        GemId::Github => format_github_origin(&id.origin),
     }
 }
 
@@ -1355,5 +1393,31 @@ mod tests {
         assert_eq!(state.notices[0].level, MessageLevel::Warning);
         assert_eq!(state.notices[0].body, reason);
         assert!(!state.notices.iter().any(|n| n.level == MessageLevel::Error));
+    }
+
+    #[test]
+    fn github_fields_origin_history_and_search_hint() {
+        assert_eq!(translate_info_key("info.repository"), "Repositorio");
+        assert_eq!(translate_info_key("info.branch"), "Rama");
+        assert_eq!(translate_info_key("info.last_commit"), "Último commit");
+        assert_eq!(translate_info_key("info.stars"), "Estrellas");
+        assert_eq!(translate_info_key("info.archived"), "Archivado");
+        assert_eq!(
+            translate_info_key_for_gem(GemId::Github, "info.file"),
+            "Ruta del clon"
+        );
+        assert_eq!(
+            translate_info_key_for_gem(GemId::AppImage, "info.file"),
+            "Archivo"
+        );
+
+        let gh_id = PackageId::new(GemId::Github, "github", "dylanaraps/pfetch");
+        assert_eq!(origin_badge_text(&gh_id), "GitHub");
+        assert!(!supports_package_history(GemId::Github));
+
+        assert!(search_placeholder_text(false, None).contains("dueño/repo o gh:texto"));
+        assert!(
+            search_placeholder_text(false, Some(GemId::Github)).contains("dueño/repo o gh:texto")
+        );
     }
 }

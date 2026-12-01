@@ -3,9 +3,10 @@
 use crate::confirm::show_confirm_dialog;
 use crate::settings::show_settings_dialog;
 use crate::state::{
-    StatusFilter, UiState, format_appimage_origin, format_flatpak_origin, format_size,
-    gems_changed, is_aur_package, is_imported_appimage, kind_label, origin_badge_text,
-    short_technical_id, supports_package_history, translate_info_key,
+    StatusFilter, UiState, format_appimage_origin, format_flatpak_origin, format_github_origin,
+    format_size, gems_changed, is_aur_package, is_imported_appimage, kind_label, origin_badge_text,
+    search_placeholder_text, short_technical_id, supports_package_history,
+    translate_info_key_for_gem,
 };
 use crate::theme::{ThemeMode, apply_theme, attach_provider};
 use gekko_core::{
@@ -113,6 +114,7 @@ pub struct AppWidgets {
     theme_dropdown: gtk4::DropDown,
     upgrade_all_btn: gtk4::Button,
     refresh_btn: gtk4::Button,
+    search_entry: gtk4::SearchEntry,
     status_all_btn: gtk4::ToggleButton,
     status_installed_btn: gtk4::ToggleButton,
     status_available_btn: gtk4::ToggleButton,
@@ -349,11 +351,12 @@ impl Component for GekkoApp {
 
         let search_entry = gtk4::SearchEntry::new();
         search_entry.add_css_class("gekko-search");
-        search_entry.set_placeholder_text(Some(if is_mock {
-            "Buscar paquetes por nombre o descripción…"
-        } else {
-            "Buscar en repositorios oficiales y AUR (Enter o escribe 2+ letras)…"
-        }));
+        search_entry.set_placeholder_text(Some(search_placeholder_text(is_mock, None)));
+        if !is_mock {
+            search_entry.set_tooltip_text(Some(
+                "Para GitHub escribe dueño/repo, una URL de GitHub o gh:texto",
+            ));
+        }
         search_entry.set_hexpand(true);
         {
             let tx = sender.input_sender().clone();
@@ -669,6 +672,7 @@ impl Component for GekkoApp {
             theme_dropdown,
             upgrade_all_btn,
             refresh_btn,
+            search_entry,
             status_all_btn,
             status_installed_btn,
             status_available_btn,
@@ -1103,6 +1107,12 @@ impl Component for GekkoApp {
             for (gem, btn) in &widgets.gem_buttons {
                 set_toggle_silent(btn, *gem == self.state.selected_gem);
             }
+            widgets
+                .search_entry
+                .set_placeholder_text(Some(search_placeholder_text(
+                    self.is_mock,
+                    self.state.selected_gem,
+                )));
         }
 
         // Avisos (`Event::Message`)
@@ -1165,6 +1175,8 @@ impl Component for GekkoApp {
                 && self.state.status_filter == StatusFilter::Available
             {
                 "Todavía no hay catálogo de AppImage para instalar aplicaciones nuevas; aquí se gestionan las ya instaladas."
+            } else if self.state.selected_gem == Some(GemId::Github) {
+                "Para buscar en GitHub escribe dueño/repo, una URL de GitHub o gh:texto (los repositorios clonados aparecen en Instalados)."
             } else {
                 "No se encontraron paquetes con este filtro."
             };
@@ -1409,12 +1421,14 @@ pub fn build_package_row(
         badge.add_css_class("gekko-badge");
         badge.add_css_class("gekko-badge-update");
         badge.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        badge.set_tooltip_text(Some(&text));
         ver_box.append(&badge);
     } else if let Some(installed) = &pkg.installed_version {
         let badge = gtk4::Label::new(Some(installed));
         badge.add_css_class("gekko-badge");
         badge.add_css_class("gekko-badge-installed");
         badge.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        badge.set_tooltip_text(Some(installed));
         ver_box.append(&badge);
         if pkg.ignored_updates {
             let ign = gtk4::Label::new(Some("Ignorado"));
@@ -1704,10 +1718,16 @@ fn render_inspector(
                 format_flatpak_origin(&field.value)
             } else if pkg.id.gem == GemId::AppImage && field.key == "info.origin" {
                 format_appimage_origin(&field.value)
+            } else if pkg.id.gem == GemId::Github && field.key == "info.origin" {
+                format_github_origin(&field.value)
             } else {
                 field.value.clone()
             };
-            append_kv(&meta_card, translate_info_key(&field.key), &value);
+            append_kv(
+                &meta_card,
+                translate_info_key_for_gem(pkg.id.gem, &field.key),
+                &value,
+            );
         }
         if let Some(url) = &info.homepage {
             let link = gtk4::LinkButton::with_label(url, url);

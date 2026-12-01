@@ -8,15 +8,15 @@ mod theme;
 
 use app::{AppInit, GekkoApp, PAGE_SIZE, build_package_row};
 use gekko_core::{
-    Backend, Config, ConfirmOption, ConfirmRequest, Error, Event, GemId, MessageLevel, PackageId,
-    Query, RequestId, TaskId,
+    Backend, Config, ConfirmOption, ConfirmRequest, Error, Event, GemId, MessageLevel, Package,
+    PackageId, PackageKind, Query, RequestId, TaskId,
 };
 use gtk4::prelude::GtkWindowExt;
 use relm4::RelmApp;
 use state::{
     ConfirmOptionKind, UiState, build_confirm_response, classify_confirm_option, gems_to_config,
-    is_aur_package, is_pkgbuild_review, origin_badge_text, supports_package_history,
-    translate_info_key,
+    is_aur_package, is_pkgbuild_review, origin_badge_text, search_placeholder_text,
+    supports_package_history, translate_info_key, translate_info_key_for_gem,
 };
 use std::cell::RefCell;
 use std::process::ExitCode;
@@ -283,8 +283,40 @@ async fn verify_mock_flows() -> gekko_core::Result<()> {
         translate_info_key("info.update_source"),
         "Fuente de actualización"
     );
+    assert_eq!(
+        origin_badge_text(&PackageId::new(
+            GemId::Github,
+            "github",
+            "dylanaraps/pfetch"
+        )),
+        "GitHub"
+    );
+    assert!(!supports_package_history(GemId::Github));
+    assert_eq!(translate_info_key("info.repository"), "Repositorio");
+    assert_eq!(translate_info_key("info.branch"), "Rama");
+    assert_eq!(translate_info_key("info.last_commit"), "Último commit");
+    assert_eq!(translate_info_key("info.stars"), "Estrellas");
+    assert_eq!(translate_info_key("info.archived"), "Archivado");
+    assert_eq!(
+        translate_info_key_for_gem(GemId::Github, "info.file"),
+        "Ruta del clon"
+    );
+    assert!(search_placeholder_text(false, None).contains("dueño/repo o gh:texto"));
+    assert!(search_placeholder_text(false, Some(GemId::Github)).contains("dueño/repo o gh:texto"));
+    let gh_sample = Package {
+        id: PackageId::new(GemId::Github, "github", "dylanaraps/pfetch"),
+        display_name: "dylanaraps/pfetch".into(),
+        summary: Some("https://github.com/dylanaraps/pfetch".into()),
+        kind: PackageKind::Other,
+        installed_version: Some("master@8912397".into()),
+        latest_version: Some("master@8912397".into()),
+        icon: None,
+        installed_size: None,
+        ignored_updates: false,
+    };
+    let _gh_row = build_package_row(&gh_sample, false, false, None);
     println!(
-        "[AUR UI OK] clasificación repo:/aur:/remove:, badges repo/AUR/Solus/AppImage y visor PKGBUILD verificados"
+        "[AUR UI OK] clasificación repo:/aur:/remove:, badges repo/AUR/Solus/AppImage/GitHub y visor PKGBUILD verificados"
     );
 
     Ok(())
@@ -312,6 +344,10 @@ fn verify_real_arch(rt: &tokio::runtime::Runtime) -> gekko_core::Result<()> {
         .iter()
         .filter(|p| p.id.gem == GemId::AppImage)
         .count();
+    let github_count = installed
+        .iter()
+        .filter(|p| p.id.gem == GemId::Github)
+        .count();
 
     let t_rows = Instant::now();
     let list_box = gtk4::ListBox::new();
@@ -321,11 +357,12 @@ fn verify_real_arch(rt: &tokio::runtime::Runtime) -> gekko_core::Result<()> {
     }
     let batch_ms = t_rows.elapsed().as_millis();
     println!(
-        "[REAL OK] installed -> {} paquetes (Arch: {}, Flatpak: {}, AppImage: {}) en {} ms; primer lote de {} filas GTK4 en {} ms",
+        "[REAL OK] installed -> {} paquetes (Arch: {}, Flatpak: {}, AppImage: {}, GitHub: {}) en {} ms; primer lote de {} filas GTK4 en {} ms",
         installed.len(),
         arch_count,
         flatpak_count,
         appimage_count,
+        github_count,
         load_ms,
         installed.len().min(PAGE_SIZE),
         batch_ms
@@ -350,6 +387,18 @@ fn verify_real_arch(rt: &tokio::runtime::Runtime) -> gekko_core::Result<()> {
             ai.display_name,
             origin_badge_text(&ai.id),
             ai_info.fields.len()
+        );
+    }
+
+    if let Some(gh) = installed.iter().find(|p| p.id.gem == GemId::Github) {
+        let gh_row = build_package_row(gh, false, false, None);
+        list_box.append(&gh_row);
+        let gh_info = rt.block_on(backend.info(&gh.id))?;
+        println!(
+            "[REAL OK] github ejemplo -> título: «{}», versión: {:?}, {} campos",
+            gh.display_name,
+            gh.installed_version,
+            gh_info.fields.len()
         );
     }
 
