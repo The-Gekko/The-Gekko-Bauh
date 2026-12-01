@@ -463,6 +463,12 @@ list.gekko-list row:selected {{
     border-color: alpha(@gekko_success, 0.45);
 }}
 
+.gekko-badge-imported {{
+    background-color: alpha(@gekko_warning, 0.18);
+    color: @gekko_warning;
+    border-color: alpha(@gekko_warning, 0.55);
+}}
+
 .gekko-badge-update {{
     background-color: alpha(@gekko_warning, 0.20);
     color: @gekko_warning;

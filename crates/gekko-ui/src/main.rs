@@ -16,6 +16,7 @@ use relm4::RelmApp;
 use state::{
     ConfirmOptionKind, UiState, build_confirm_response, classify_confirm_option, gems_to_config,
     is_aur_package, is_pkgbuild_review, origin_badge_text, supports_package_history,
+    translate_info_key,
 };
 use std::cell::RefCell;
 use std::process::ExitCode;
@@ -264,8 +265,26 @@ async fn verify_mock_flows() -> gekko_core::Result<()> {
         "Solus"
     );
     assert!(!supports_package_history(GemId::Eopkg));
+    assert_eq!(
+        origin_badge_text(&PackageId::new(GemId::AppImage, "appimage", "localsend")),
+        "AppImage"
+    );
+    assert_eq!(
+        origin_badge_text(&PackageId::new(
+            GemId::AppImage,
+            "imported",
+            "epic_games_launcher"
+        )),
+        "Importada"
+    );
+    assert!(!supports_package_history(GemId::AppImage));
+    assert_eq!(translate_info_key("info.file"), "Archivo");
+    assert_eq!(
+        translate_info_key("info.update_source"),
+        "Fuente de actualización"
+    );
     println!(
-        "[AUR UI OK] clasificación repo:/aur:/remove:, badges repo/AUR/Solus y visor PKGBUILD verificados"
+        "[AUR UI OK] clasificación repo:/aur:/remove:, badges repo/AUR/Solus/AppImage y visor PKGBUILD verificados"
     );
 
     Ok(())
@@ -289,6 +308,10 @@ fn verify_real_arch(rt: &tokio::runtime::Runtime) -> gekko_core::Result<()> {
         .iter()
         .filter(|p| p.id.gem == GemId::Flatpak)
         .count();
+    let appimage_count = installed
+        .iter()
+        .filter(|p| p.id.gem == GemId::AppImage)
+        .count();
 
     let t_rows = Instant::now();
     let list_box = gtk4::ListBox::new();
@@ -298,10 +321,11 @@ fn verify_real_arch(rt: &tokio::runtime::Runtime) -> gekko_core::Result<()> {
     }
     let batch_ms = t_rows.elapsed().as_millis();
     println!(
-        "[REAL OK] installed -> {} paquetes (Arch: {}, Flatpak: {}) en {} ms; primer lote de {} filas GTK4 en {} ms",
+        "[REAL OK] installed -> {} paquetes (Arch: {}, Flatpak: {}, AppImage: {}) en {} ms; primer lote de {} filas GTK4 en {} ms",
         installed.len(),
         arch_count,
         flatpak_count,
+        appimage_count,
         load_ms,
         installed.len().min(PAGE_SIZE),
         batch_ms
@@ -314,6 +338,18 @@ fn verify_real_arch(rt: &tokio::runtime::Runtime) -> gekko_core::Result<()> {
             "[REAL OK] flatpak ejemplo -> título: «{}», origen: «{}»",
             fp.display_name,
             origin_badge_text(&fp.id)
+        );
+    }
+
+    if let Some(ai) = installed.iter().find(|p| p.id.gem == GemId::AppImage) {
+        let ai_row = build_package_row(ai, false, false, None);
+        list_box.append(&ai_row);
+        let ai_info = rt.block_on(backend.info(&ai.id))?;
+        println!(
+            "[REAL OK] appimage ejemplo -> título: «{}», origen: «{}», {} campos",
+            ai.display_name,
+            origin_badge_text(&ai.id),
+            ai_info.fields.len()
         );
     }
 
@@ -392,6 +428,49 @@ fn verify_real_arch(rt: &tokio::runtime::Runtime) -> gekko_core::Result<()> {
         "Error::Unsupported no debe mostrarse como error rojo"
     );
     println!("[REAL OK] downgrade({chaotic_id}) -> aviso amarillo (no error): {downgrade_err}");
+
+    // 3e. Si AppImage está activa, comprobar que install devuelve `Error::Unsupported` como aviso.
+    if active_gems.contains(&GemId::AppImage) {
+        let demo_id = PackageId::new(GemId::AppImage, "appimage", "demo");
+        let (install_err, mut ai_st) = rt.block_on(async {
+            let mut rx = backend.subscribe();
+            let observer = tokio::spawn(async move {
+                let mut st = UiState::new(ThemeMode::Matugen, "real".into());
+                while let Ok(ev) = rx.recv().await {
+                    st.apply_event(&ev);
+                    if matches!(ev, Event::TaskFinished { .. }) {
+                        break;
+                    }
+                }
+                st
+            });
+            let err = backend
+                .install(demo_id.clone())
+                .await
+                .expect_err("install de AppImage sin catálogo debe devolver Error::Unsupported");
+            let st = observer.await.expect("observer");
+            (err, st)
+        });
+        assert!(
+            matches!(install_err, Error::Unsupported(_)),
+            "se esperaba Error::Unsupported en AppImage::install, llegó: {install_err:?}"
+        );
+        if let Error::Unsupported(reason) = &install_err {
+            ai_st.record_unsupported_warning("Aviso", reason);
+        }
+        assert!(
+            ai_st
+                .notices
+                .iter()
+                .any(|n| n.level == MessageLevel::Warning),
+            "install Unsupported en AppImage debe mostrarse como Warning"
+        );
+        assert!(
+            !ai_st.notices.iter().any(|n| n.level == MessageLevel::Error),
+            "install Unsupported en AppImage no debe mostrarse como Error"
+        );
+        println!("[REAL OK] install({demo_id}) -> aviso amarillo (no error): {install_err}");
+    }
 
     Ok(())
 }

@@ -3,9 +3,9 @@
 use crate::confirm::show_confirm_dialog;
 use crate::settings::show_settings_dialog;
 use crate::state::{
-    StatusFilter, UiState, format_flatpak_origin, format_size, gems_changed, is_aur_package,
-    kind_label, origin_badge_text, short_technical_id, supports_package_history,
-    translate_info_key,
+    StatusFilter, UiState, format_appimage_origin, format_flatpak_origin, format_size,
+    gems_changed, is_aur_package, is_imported_appimage, kind_label, origin_badge_text,
+    short_technical_id, supports_package_history, translate_info_key,
 };
 use crate::theme::{ThemeMode, apply_theme, attach_provider};
 use gekko_core::{
@@ -1161,6 +1161,14 @@ impl Component for GekkoApp {
             clear_list_box(&widgets.list_box);
             widgets.rendered_rows = 0;
             widgets.load_more_row = None;
+            let empty_msg = if self.state.selected_gem == Some(GemId::AppImage)
+                && self.state.status_filter == StatusFilter::Available
+            {
+                "Todavía no hay catálogo de AppImage para instalar aplicaciones nuevas; aquí se gestionan las ya instaladas."
+            } else {
+                "No se encontraron paquetes con este filtro."
+            };
+            widgets.empty_list_label.set_text(empty_msg);
             widgets.empty_list_label.set_visible(filtered.is_empty());
         }
 
@@ -1343,33 +1351,42 @@ pub fn build_package_row(
     }
     hbox.append(&info_col);
 
-    // Columna 2: Gem + Origen (diferenciando claramente repositorios vs AUR)
+    // Columna 2: Gem + Origen (diferenciando claramente repositorios vs AUR y AppImage importada)
     let gem_col = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
     gem_col.set_width_request(175);
-    let gem_badge = gtk4::Label::new(Some(gem_display_name(pkg.id.gem)));
+    let gem_label = gem_display_name(pkg.id.gem);
+    let gem_badge = gtk4::Label::new(Some(gem_label));
     gem_badge.add_css_class("gekko-badge");
     match pkg.id.gem {
         GemId::Arch => gem_badge.add_css_class("gekko-badge-arch"),
         GemId::Flatpak => gem_badge.add_css_class("gekko-badge-flatpak"),
         _ => {}
     }
-    let origin_text = origin_badge_text(&pkg.id);
-    let origin_badge = gtk4::Label::new(Some(&origin_text));
-    origin_badge.add_css_class("gekko-badge");
-    if from_aur {
-        origin_badge.add_css_class("gekko-badge-aur");
-        origin_badge.set_tooltip_text(Some(
-            "Arch User Repository: se descarga el PKGBUILD y se compila con makepkg",
-        ));
-    } else if pkg.id.gem == GemId::Flatpak {
-        origin_badge.add_css_class("gekko-badge-flatpak");
-        origin_badge.set_tooltip_text(Some(&pkg.id.origin));
-    } else if pkg.id.gem == GemId::Arch && pkg.id.origin != "local" {
-        origin_badge.add_css_class("gekko-badge-arch");
-        origin_badge.set_tooltip_text(Some("Repositorio binario de pacman"));
-    }
     gem_col.append(&gem_badge);
-    gem_col.append(&origin_badge);
+
+    let origin_text = origin_badge_text(&pkg.id);
+    if !origin_text.eq_ignore_ascii_case(gem_label) {
+        let origin_badge = gtk4::Label::new(Some(&origin_text));
+        origin_badge.add_css_class("gekko-badge");
+        if from_aur {
+            origin_badge.add_css_class("gekko-badge-aur");
+            origin_badge.set_tooltip_text(Some(
+                "Arch User Repository: se descarga el PKGBUILD y se compila con makepkg",
+            ));
+        } else if is_imported_appimage(&pkg.id) {
+            origin_badge.add_css_class("gekko-badge-imported");
+            origin_badge.set_tooltip_text(Some(
+                "AppImage importada manualmente desde un archivo local",
+            ));
+        } else if pkg.id.gem == GemId::Flatpak {
+            origin_badge.add_css_class("gekko-badge-flatpak");
+            origin_badge.set_tooltip_text(Some(&pkg.id.origin));
+        } else if pkg.id.gem == GemId::Arch && pkg.id.origin != "local" {
+            origin_badge.add_css_class("gekko-badge-arch");
+            origin_badge.set_tooltip_text(Some("Repositorio binario de pacman"));
+        }
+        gem_col.append(&origin_badge);
+    }
     hbox.append(&gem_col);
 
     // Columna 3: Tipo
@@ -1569,6 +1586,8 @@ fn render_inspector(
     origin_chip.add_css_class("gekko-badge");
     if is_aur_package(pkg) {
         origin_chip.add_css_class("gekko-badge-aur");
+    } else if is_imported_appimage(&pkg.id) {
+        origin_chip.add_css_class("gekko-badge-imported");
     } else if pkg.id.gem == GemId::Flatpak {
         origin_chip.add_css_class("gekko-badge-flatpak");
     } else if pkg.id.gem == GemId::Arch && pkg.id.origin != "local" {
@@ -1683,6 +1702,8 @@ fn render_inspector(
         for field in &info.fields {
             let value = if pkg.id.gem == GemId::Flatpak && field.key == "info.origin" {
                 format_flatpak_origin(&field.value)
+            } else if pkg.id.gem == GemId::AppImage && field.key == "info.origin" {
+                format_appimage_origin(&field.value)
             } else {
                 field.value.clone()
             };

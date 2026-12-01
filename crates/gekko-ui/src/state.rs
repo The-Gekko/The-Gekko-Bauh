@@ -439,19 +439,37 @@ pub fn translate_info_key(key: &str) -> &str {
         "info.component" => "Componente",
         "info.installed_size" => "Tamaño instalado",
         "info.distribution" => "Distribución",
+        "info.file" => "Archivo",
+        "info.update_source" => "Fuente de actualización",
         other => other,
     }
 }
 
 /// Indica si esta gem ofrece historial de versiones por paquete.
-/// `eopkg` no guarda historial por paquete (`eopkg hs` es solo por transacción).
+/// `eopkg` y `appimage` no guardan historial por paquete.
 pub fn supports_package_history(gem: GemId) -> bool {
-    !matches!(gem, GemId::Eopkg)
+    !matches!(gem, GemId::Eopkg | GemId::AppImage)
 }
 
 /// Indica si el paquete proviene directamente del AUR (`GemId::Arch` con `origin == "aur"`).
 pub fn is_aur_package(pkg: &Package) -> bool {
     pkg.id.gem == GemId::Arch && pkg.id.origin == "aur"
+}
+
+/// Indica si el paquete es una AppImage importada manualmente (`origin == "imported"`).
+pub fn is_imported_appimage(id: &PackageId) -> bool {
+    id.gem == GemId::AppImage && id.origin.eq_ignore_ascii_case("imported")
+}
+
+/// Formatea el origen de AppImage (`imported` → `Importada`, `appimage` → `AppImage`).
+pub fn format_appimage_origin(origin: &str) -> String {
+    if origin.eq_ignore_ascii_case("imported") {
+        "Importada".into()
+    } else if origin.eq_ignore_ascii_case("appimage") {
+        "AppImage".into()
+    } else {
+        origin.to_string()
+    }
 }
 
 /// Formatea el origen de Flatpak (`system/flathub` → `Flathub · sistema`, `user/flathub` → `Flathub · usuario`).
@@ -497,6 +515,7 @@ pub fn origin_badge_text(id: &PackageId) -> String {
                 id.origin.clone()
             }
         }
+        GemId::AppImage => format_appimage_origin(&id.origin),
         _ => id.origin.clone(),
     }
 }
@@ -1305,5 +1324,36 @@ mod tests {
         assert_eq!(normalize_locale_choice(Some("")), None);
         assert_eq!(normalize_locale_choice(Some(" auto ")), None);
         assert_eq!(normalize_locale_choice(Some(" es ")), Some("es".into()));
+    }
+
+    #[test]
+    fn appimage_origins_fields_history_and_unsupported_install() {
+        assert_eq!(translate_info_key("info.file"), "Archivo");
+        assert_eq!(
+            translate_info_key("info.update_source"),
+            "Fuente de actualización"
+        );
+
+        let std_id = PackageId::new(GemId::AppImage, "appimage", "localsend");
+        let imp_id = PackageId::new(GemId::AppImage, "imported", "epic_games_launcher");
+        assert_eq!(origin_badge_text(&std_id), "AppImage");
+        assert_eq!(origin_badge_text(&imp_id), "Importada");
+        assert!(!is_imported_appimage(&std_id));
+        assert!(is_imported_appimage(&imp_id));
+        assert!(!supports_package_history(GemId::AppImage));
+
+        let mut state = UiState::new(ThemeMode::Matugen, "test".into());
+        let reason = "instalar AppImage desde un catálogo todavía no está";
+        state.apply_event(&Event::Message {
+            task: Some(TaskId(9)),
+            level: MessageLevel::Error,
+            title: "Error".into(),
+            body: reason.into(),
+        });
+        state.record_unsupported_warning("Aviso", reason);
+        assert_eq!(state.notices.len(), 1);
+        assert_eq!(state.notices[0].level, MessageLevel::Warning);
+        assert_eq!(state.notices[0].body, reason);
+        assert!(!state.notices.iter().any(|n| n.level == MessageLevel::Error));
     }
 }
