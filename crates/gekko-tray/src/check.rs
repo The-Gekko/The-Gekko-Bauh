@@ -88,12 +88,14 @@ pub async fn in_child() -> Result<Vec<PackageUpdate>, String> {
         .map_err(|err| err.to_string())?;
     let output = tokio::time::timeout(CHILD_TIMEOUT, child.wait_with_output())
         .await
-        .map_err(|_| "la revisión tardó demasiado".to_owned())?
+        .map_err(|_| gekko_i18n::t!("tray-check-timeout"))?
         .map_err(|err| err.to_string())?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        let reason = stderr.lines().last().unwrap_or("falló sin decir por qué");
-        return Err(reason.trim().to_owned());
+        return Err(match stderr.lines().last() {
+            Some(reason) => reason.trim().to_owned(),
+            None => gekko_i18n::t!("tray-check-failed-silently"),
+        });
     }
     Ok(String::from_utf8_lossy(&output.stdout)
         .lines()

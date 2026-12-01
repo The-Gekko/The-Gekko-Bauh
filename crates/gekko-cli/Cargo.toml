@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 gekko-core.workspace = true
 gekko-gems.workspace = true
+gekko-i18n.workspace = true
 tokio.workspace = true
 
 [lints]

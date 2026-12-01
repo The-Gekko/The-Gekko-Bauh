@@ -15,6 +15,7 @@ path = "src/main.rs"
 gekko-core.workspace = true
 gekko-gems.workspace = true
 gekko-helper.workspace = true
+gekko-i18n.workspace = true
 tokio = { workspace = true, features = ["process", "signal"] }
 # StatusNotifierItem + dbusmenu. Trae su propio zbus 5 (el resto del proyecto va en zbus 6).
 ksni = "0.3"

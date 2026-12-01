@@ -75,7 +75,7 @@ impl Notifier {
                 "gekko-bauh",
                 summary,
                 body,
-                &[DEFAULT_ACTION, "Abrir gekko-bauh"],
+                &[DEFAULT_ACTION, &gekko_i18n::t!("tray-notification-open")],
                 hints,
                 SERVER_DEFAULT_TIMEOUT,
             )

@@ -16,12 +16,9 @@ fn source_label(update: &PackageUpdate) -> &'static str {
     }
 }
 
-/// `3 actualizaciones disponibles` y, si vienen de más de una fuente, una línea por fuente.
+/// «3 actualizaciones disponibles» (en el idioma del proceso) y, si vienen de más de una fuente, una línea por fuente.
 pub fn text(updates: &[PackageUpdate]) -> String {
-    let mut out = match updates.len() {
-        1 => "1 actualización disponible".to_owned(),
-        n => format!("{n} actualizaciones disponibles"),
-    };
+    let mut out = gekko_i18n::t!("tray-updates-available", count = updates.len());
     let mut by_source: BTreeMap<&str, usize> = BTreeMap::new();
     for update in updates {
         *by_source.entry(source_label(update)).or_default() += 1;
@@ -73,6 +70,7 @@ mod tests {
 
     #[test]
     fn text_counts_and_splits_by_source() {
+        gekko_i18n::init(Some("es"));
         assert_eq!(
             text(&[up(GemId::Arch, "extra", "ffmpeg", "2")]),
             "1 actualización disponible"

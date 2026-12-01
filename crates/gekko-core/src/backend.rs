@@ -1,5 +1,7 @@
 //! Punto de entrada único para la interfaz: agrega todas las gems y reparte los eventos.
 
+use gekko_i18n::t;
+
 use crate::error::{Error, Result};
 use crate::event::{ConfirmResponse, Event, MessageLevel, TaskId, next_id};
 use crate::gem::{CancelFlag, Gem, Pending, TaskContext};
@@ -150,7 +152,7 @@ impl Backend {
 
     pub async fn search(&self, query: Query) -> Result<SearchResult> {
         let gems = self.selected_gems(&query.gems);
-        let title = format!("Buscando «{}»", query.text);
+        let title = t!("task-search", text = query.text.as_str());
         self.run_task(title, |ctx| async move {
             let query = Arc::new(query);
             let parts = self
@@ -168,7 +170,7 @@ impl Backend {
 
     pub async fn installed(&self) -> Result<Vec<Package>> {
         let gems = self.selected_gems(&[]);
-        self.run_task("Leyendo paquetes instalados".into(), |ctx| async move {
+        self.run_task(t!("task-installed"), |ctx| async move {
             let parts = self
                 .fan_out(
                     gems,
@@ -183,7 +185,7 @@ impl Backend {
 
     pub async fn updates(&self) -> Result<Vec<PackageUpdate>> {
         let gems = self.selected_gems(&[]);
-        self.run_task("Buscando actualizaciones".into(), |ctx| async move {
+        self.run_task(t!("task-updates"), |ctx| async move {
             let parts = self
                 .fan_out(
                     gems,
@@ -198,17 +200,19 @@ impl Backend {
 
     pub async fn install(&self, id: PackageId) -> Result<()> {
         let gem = self.gem(id.gem)?;
-        self.run_task(format!("Instalando {}", id.name), |ctx| async move {
-            gem.install(&id, &ctx).await
-        })
+        self.run_task(
+            t!("task-install", name = id.name.as_str()),
+            |ctx| async move { gem.install(&id, &ctx).await },
+        )
         .await
     }
 
     pub async fn uninstall(&self, id: PackageId) -> Result<()> {
         let gem = self.gem(id.gem)?;
-        self.run_task(format!("Desinstalando {}", id.name), |ctx| async move {
-            gem.uninstall(&id, &ctx).await
-        })
+        self.run_task(
+            t!("task-uninstall", name = id.name.as_str()),
+            |ctx| async move { gem.uninstall(&id, &ctx).await },
+        )
         .await
     }
 
@@ -222,7 +226,7 @@ impl Backend {
         for (gem_id, pkgs) in by_gem {
             gems.push((self.gem(gem_id)?, pkgs));
         }
-        self.run_task("Actualizando".into(), |ctx| async move {
+        self.run_task(t!("task-upgrade"), |ctx| async move {
             for (gem, pkgs) in gems {
                 gem.upgrade(&pkgs, &ctx).await?;
             }
@@ -248,7 +252,11 @@ impl Backend {
     /// Instala `version` (una de las que devuelve `history`) en lugar de la actual.
     pub async fn downgrade(&self, id: PackageId, version: String) -> Result<()> {
         let gem = self.gem(id.gem)?;
-        let title = format!("Volviendo {} a {version}", id.name);
+        let title = t!(
+            "task-downgrade",
+            name = id.name.as_str(),
+            version = version.as_str()
+        );
         self.run_task(title, |ctx| async move {
             gem.downgrade(&id, &version, &ctx).await
         })

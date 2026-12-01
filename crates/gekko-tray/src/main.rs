@@ -17,18 +17,13 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use gekko_core::PackageUpdate;
+use gekko_i18n::t;
 use ksni::TrayMethods;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::time::MissedTickBehavior;
 
 const ICON: &str = "gekko-bauh";
 const ICON_UPDATES: &str = "gekko-bauh-update";
-const USAGE: &str = "\
-Uso: gekko-bauh-tray [--interval MINUTOS] [--no-notify]
-
-  --interval MINUTOS  cada cuánto buscar actualizaciones (si no, `updates.check_interval` de
-                      ~/.config/gekko-bauh/config.toml, o 5)
-  --no-notify         solo el icono, sin avisos del escritorio (si no, `updates.notifications`)";
 
 pub enum Action {
     Recheck,
@@ -58,12 +53,12 @@ fn parse_args(
                     .next()
                     .and_then(|m| m.parse().ok())
                     .filter(|&m| m > 0)
-                    .ok_or("--interval pide un número de minutos mayor que 0")?;
+                    .ok_or_else(|| t!("tray-interval-invalid"))?;
                 options.interval = Duration::from_secs(minutes * 60);
             }
             "--no-notify" => options.notify = false,
             "-h" | "--help" => return Err(String::new()),
-            other => return Err(format!("opción desconocida: {other}")),
+            other => return Err(t!("tray-unknown-option", option = other)),
         }
     }
     Ok(options)
@@ -112,10 +107,10 @@ impl ksni::Tray for GekkoTray {
 
     fn tool_tip(&self) -> ksni::ToolTip {
         let description = match &self.state {
-            State::Checking => "Buscando actualizaciones…".into(),
-            State::UpToDate => "Todo al día".into(),
+            State::Checking => t!("tray-checking"),
+            State::UpToDate => t!("tray-up-to-date"),
             State::Updates(text) => text.clone(),
-            State::Failed(err) => format!("No se pudo revisar: {err}"),
+            State::Failed(err) => t!("tray-check-failed", error = err.as_str()),
         };
         ksni::ToolTip {
             title: "gekko-bauh".into(),
@@ -142,14 +137,14 @@ impl ksni::Tray for GekkoTray {
             .into()
         };
         vec![
-            item("Abrir gekko-bauh", true, || Action::OpenManager),
+            item(&t!("tray-menu-open"), true, || Action::OpenManager),
             item(
-                "Buscar actualizaciones",
+                &t!("tray-menu-check"),
                 self.state != State::Checking,
                 || Action::Recheck,
             ),
             ksni::MenuItem::Separator,
-            item("Salir", true, || Action::Quit),
+            item(&t!("tray-menu-quit"), true, || Action::Quit),
         ]
     }
 }
@@ -171,7 +166,10 @@ fn open_manager() {
                 let _ = child.wait().await;
             });
         }
-        Err(err) => eprintln!("gekko-bauh-tray: no se pudo abrir gekko-bauh: {err}"),
+        Err(err) => eprintln!(
+            "gekko-bauh-tray: {}",
+            t!("tray-open-failed", error = err.to_string())
+        ),
     }
 }
 
@@ -224,7 +222,10 @@ impl App {
                 if is_new && let Some(notifier) = &self.notifier {
                     let (title, body) = text.split_once('\n').unwrap_or((&text, ""));
                     if let Err(err) = notifier.show(title, body).await {
-                        eprintln!("gekko-bauh-tray: no se pudo mostrar el aviso: {err}");
+                        eprintln!(
+                            "gekko-bauh-tray: {}",
+                            t!("tray-notify-failed", error = err.to_string())
+                        );
                     }
                 }
             }
@@ -244,16 +245,21 @@ async fn run(options: Options) -> Result<(), String> {
     let conn = match ipc::claim(actions.clone()).await {
         Ok(ipc::Claim::Ours(conn)) => conn,
         Ok(ipc::Claim::AlreadyRunning) => {
-            eprintln!("gekko-bauh-tray: ya hay una bandeja corriendo.");
+            eprintln!("gekko-bauh-tray: {}", t!("tray-already-running"));
             return Ok(());
         }
-        Err(err) => return Err(format!("no hay bus de sesión de D-Bus: {err}")),
+        Err(err) => return Err(t!("tray-no-session-bus", error = err.to_string())),
     };
 
     let notifier = if options.notify {
         notify::Notifier::new(&conn, actions.clone())
             .await
-            .inspect_err(|err| eprintln!("gekko-bauh-tray: sin avisos del escritorio: {err}"))
+            .inspect_err(|err| {
+                eprintln!(
+                    "gekko-bauh-tray: {}",
+                    t!("tray-no-notifications", error = err.to_string())
+                )
+            })
             .ok()
     } else {
         None
@@ -268,12 +274,13 @@ async fn run(options: Options) -> Result<(), String> {
         .await
         .inspect_err(|err| {
             eprintln!(
-                "gekko-bauh-tray: el escritorio no muestra iconos de bandeja ({err}); sigo solo con los avisos."
+                "gekko-bauh-tray: {}",
+                t!("tray-no-status-icons", error = err.to_string())
             )
         })
         .ok();
     if tray.is_none() && notifier.is_none() {
-        return Err("no hay ni bandeja ni avisos del escritorio: no hay cómo avisar".into());
+        return Err(t!("tray-nothing-to-show"));
     }
 
     let mut app = App {
@@ -314,18 +321,19 @@ async fn run(options: Options) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
+    let config = gekko_core::Config::load_or_default();
+    gekko_i18n::init(config.locale.as_deref());
     if std::env::args().nth(1).as_deref() == Some(check::FLAG) {
         return check::run_child();
     }
-    let config = gekko_core::Config::load_or_default();
     let options = match parse_args(&config.updates, std::env::args().skip(1)) {
         Ok(options) => options,
         Err(err) if err.is_empty() => {
-            println!("{USAGE}");
+            println!("{}", t!("tray-usage"));
             return ExitCode::SUCCESS;
         }
         Err(err) => {
-            eprintln!("gekko-bauh-tray: {err}\n\n{USAGE}");
+            eprintln!("gekko-bauh-tray: {err}\n\n{}", t!("tray-usage"));
             return ExitCode::from(2);
         }
     };

@@ -8,6 +8,7 @@ const USAGE: &str = "uso: gekko-bauh-cli [--mock] <search TEXTO | installed | up
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    gekko_i18n::init(gekko_core::Config::load_or_default().locale.as_deref());
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (backend, rest) = match args.strip_prefix(&["--mock".to_string()]) {
         Some(rest) => (Backend::mock(), rest),

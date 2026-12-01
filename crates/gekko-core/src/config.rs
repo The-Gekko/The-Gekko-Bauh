@@ -60,7 +60,7 @@ impl Default for Updates {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
-    #[error("no se sabe dónde está la configuración (no hay $HOME ni $XDG_CONFIG_HOME)")]
+    #[error("{}", gekko_i18n::t!("config-no-home"))]
     NoHome,
     #[error("{path}: {source}")]
     Io {
@@ -97,7 +97,10 @@ impl Config {
     /// valores por omisión.
     pub fn load_or_default() -> Self {
         Self::load().unwrap_or_else(|err| {
-            eprintln!("gekko-bauh: configuración ignorada: {err}");
+            eprintln!(
+                "gekko-bauh: {}",
+                gekko_i18n::t!("config-ignored", error = err.to_string())
+            );
             Self::default()
         })
     }
@@ -115,7 +118,10 @@ impl Config {
                 };
                 // Si no se puede guardar, igual se usa lo migrado; se reintenta la próxima vez.
                 if let Err(err) = config.save_to(dir) {
-                    eprintln!("gekko-bauh: no se pudo guardar la configuración migrada: {err}");
+                    eprintln!(
+                        "gekko-bauh: {}",
+                        gekko_i18n::t!("config-migration-not-saved", error = err.to_string())
+                    );
                 }
                 Ok(config)
             }

@@ -1,26 +1,47 @@
-use crate::model::{GemId, PackageId};
-use thiserror::Error;
+use std::fmt;
 
-#[derive(Debug, Error)]
+use gekko_i18n::t;
+
+use crate::model::{GemId, PackageId};
+
+/// Errores del núcleo y las gems. El texto sale en el idioma del proceso (`gekko_i18n`).
+#[derive(Debug)]
 pub enum Error {
-    #[error("la gem {0} no está disponible: {1}")]
     GemUnavailable(GemId, String),
-    #[error("la gem {0} está desactivada")]
     GemDisabled(GemId),
-    #[error("paquete no encontrado: {0}")]
     PackageNotFound(PackageId),
-    #[error("el usuario canceló la operación")]
     Cancelled,
-    #[error("sin conexión a internet")]
     Offline,
-    #[error("permiso denegado")]
     PermissionDenied,
-    #[error("{0}")]
     Unsupported(String),
-    #[error("falló el comando {command}: {message}")]
     Command { command: String, message: String },
-    #[error("{0}")]
     Other(String),
 }
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let text = match self {
+            Error::GemUnavailable(gem, reason) => t!(
+                "error-gem-unavailable",
+                gem = gem.to_string(),
+                reason = reason.as_str()
+            ),
+            Error::GemDisabled(gem) => t!("error-gem-disabled", gem = gem.to_string()),
+            Error::PackageNotFound(id) => t!("error-package-not-found", package = id.to_string()),
+            Error::Cancelled => t!("error-cancelled"),
+            Error::Offline => t!("error-offline"),
+            Error::PermissionDenied => t!("error-permission-denied"),
+            Error::Command { command, message } => t!(
+                "error-command-failed",
+                command = command.as_str(),
+                message = message.as_str()
+            ),
+            Error::Unsupported(text) | Error::Other(text) => text.clone(),
+        };
+        f.write_str(&text)
+    }
+}
+
+impl std::error::Error for Error {}
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;

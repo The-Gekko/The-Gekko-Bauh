@@ -2,6 +2,8 @@
 //!
 //! Equivale a `bauh/api/abstract/controller.py::SoftwareManager` de la versión Python.
 
+use gekko_i18n::t;
+
 use crate::error::{Error, Result};
 use crate::event::{
     ConfirmOption, ConfirmRequest, ConfirmResponse, Event, MessageLevel, RequestId, TaskId, next_id,
@@ -162,7 +164,7 @@ impl TaskContext {
         let (tx, rx) = oneshot::channel();
         self.pending
             .lock()
-            .map_err(|_| Error::Other("estado de preguntas corrupto".into()))?
+            .map_err(|_| Error::Other(t!("error-questions-corrupted")))?
             .insert(id, (self.task, tx));
 
         let request = ConfirmRequest {
@@ -229,18 +231,18 @@ pub trait Gem: Send + Sync {
     /// gem (en Arch, en el mismo archivo que la versión Python) y se refleja en `Package::ignored_updates`.
     async fn set_ignore_updates(&self, id: &PackageId, ignore: bool) -> Result<()> {
         let _ = (id, ignore);
-        Err(Error::Unsupported(format!(
-            "{} no permite ignorar actualizaciones",
-            self.id()
+        Err(Error::Unsupported(t!(
+            "error-no-ignore-updates",
+            gem = self.id().to_string()
         )))
     }
 
     /// Instala una versión anterior, de las que devuelve `history`.
     async fn downgrade(&self, id: &PackageId, version: &str, ctx: &TaskContext) -> Result<()> {
         let _ = (id, version, ctx);
-        Err(Error::Unsupported(format!(
-            "{} no permite volver a una versión anterior",
-            self.id()
+        Err(Error::Unsupported(t!(
+            "error-no-downgrade",
+            gem = self.id().to_string()
         )))
     }
 }
