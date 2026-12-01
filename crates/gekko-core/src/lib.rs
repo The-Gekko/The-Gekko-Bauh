@@ -25,6 +25,7 @@ pub mod event;
 pub mod gem;
 pub mod mock;
 pub mod model;
+pub mod net;
 
 pub use backend::Backend;
 pub use config::Config;

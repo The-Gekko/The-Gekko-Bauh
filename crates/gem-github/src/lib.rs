@@ -1,0 +1,343 @@
+//! Gem de GitHub: clonar repositorios y seguirles el paso.
+//!
+//! - **Instalados:** los clones de `repos_dir` (mismo lugar y formato que la versión Python).
+//! - **Instalar:** `git clone` superficial. Solo clona: compilar un repo arbitrario ejecuta código
+//!   de terceros, y eso llega después con confirmación explícita (como en Python, `clone_only`).
+//! - **Actualizaciones:** commits que trae la rama remota; el `fetch` se repite como mucho cada hora.
+//! - **Actualizar:** `git pull --ff-only`.
+//! - **Quitar:** borra el clon, salvo que tenga cambios sin guardar.
+//! - **Buscar:** solo si se pide de forma explícita (`dueño/repo`, una URL de GitHub o `gh:texto`):
+//!   la API sin token da 60 consultas por hora, y buscar en cada tecla las gastaría en un minuto.
+
+mod api;
+mod git;
+mod repo;
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use gekko_core::{
+    Error, Gem, GemId, HistoryEntry, InfoField, Package, PackageId, PackageInfo, PackageKind,
+    PackageUpdate, Query, Result, SearchResult, TaskContext,
+};
+
+pub const ORIGIN: &str = "github";
+/// Prefijo que pide buscar texto libre en GitHub (como en la versión Python).
+pub const SEARCH_PREFIX: &str = "gh:";
+const DEFAULT_SEARCH_LIMIT: usize = 10;
+const FETCH_MAX_AGE: Duration = Duration::from_secs(60 * 60);
+
+#[derive(Debug, Default)]
+pub struct GithubGem;
+
+impl GithubGem {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+fn root() -> Result<PathBuf> {
+    repo::repos_dir().ok_or_else(|| Error::Other("no hay $HOME".into()))
+}
+
+async fn blocking<T, F>(op: F) -> Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> std::result::Result<T, String> + Send + 'static,
+{
+    tokio::task::spawn_blocking(op)
+        .await
+        .map_err(|err| Error::Other(err.to_string()))?
+        .map_err(|err| Error::Other(format!("GitHub: {err}")))
+}
+
+fn field(key: &str, value: impl Into<String>) -> InfoField {
+    InfoField {
+        key: key.into(),
+        value: value.into(),
+    }
+}
+
+fn find(id: &PackageId) -> Result<repo::Clone> {
+    repo::find(&root()?, &id.name).ok_or_else(|| Error::PackageNotFound(id.clone()))
+}
+
+fn version_of(branch: Option<&str>, head: &str) -> String {
+    match branch {
+        Some(branch) => format!("{branch}@{head}"),
+        None => head.to_owned(),
+    }
+}
+
+async fn installed_package(clone: &repo::Clone) -> Package {
+    let head = git::head(&clone.path).await.unwrap_or_else(|_| "?".into());
+    let version = version_of(repo::branch(&clone.path).as_deref(), &head);
+    Package {
+        id: PackageId::new(GemId::Github, ORIGIN, clone.key.clone()),
+        display_name: clone.key.clone(),
+        summary: repo::origin_url(&clone.path),
+        kind: PackageKind::Other,
+        installed_version: Some(version.clone()),
+        latest_version: Some(version),
+        icon: None,
+        installed_size: None,
+        ignored_updates: false,
+    }
+}
+
+fn available_package(found: &api::Repository) -> Option<Package> {
+    let (owner, name) = found.owner_and_name()?;
+    Some(Package {
+        id: PackageId::new(GemId::Github, ORIGIN, format!("{owner}/{name}")),
+        display_name: found.full_name.clone(),
+        summary: found.description.clone(),
+        kind: PackageKind::Other,
+        installed_version: None,
+        latest_version: None,
+        icon: None,
+        installed_size: None,
+        ignored_updates: false,
+    })
+}
+
+/// Lo que pidió el usuario: `dueño/repo` o URL → ese repo; `gh:texto` → búsqueda; otra cosa, nada.
+#[derive(Debug, PartialEq, Eq)]
+enum Wanted {
+    Repository(String, String),
+    Search(String),
+    Nothing,
+}
+
+fn wanted(text: &str) -> Wanted {
+    let text = text.trim();
+    let (forced, rest) = match text.get(..SEARCH_PREFIX.len()) {
+        Some(prefix) if prefix.eq_ignore_ascii_case(SEARCH_PREFIX) => {
+            (true, text[SEARCH_PREFIX.len()..].trim())
+        }
+        _ => (false, text),
+    };
+    if let Some((owner, name)) = repo::parse_github(rest) {
+        Wanted::Repository(owner, name)
+    } else if forced && !rest.is_empty() {
+        Wanted::Search(rest.to_owned())
+    } else {
+        Wanted::Nothing
+    }
+}
+
+#[async_trait]
+impl Gem for GithubGem {
+    fn id(&self) -> GemId {
+        GemId::Github
+    }
+
+    async fn can_work(&self) -> Result<()> {
+        if std::path::Path::new("/usr/bin/git").exists() {
+            Ok(())
+        } else {
+            Err(Error::GemUnavailable(
+                GemId::Github,
+                "git no está instalado".into(),
+            ))
+        }
+    }
+
+    async fn search(&self, query: &Query, ctx: &TaskContext) -> Result<SearchResult> {
+        let found: Vec<api::Repository> = match wanted(&query.text) {
+            Wanted::Nothing => return Ok(SearchResult::default()),
+            Wanted::Repository(owner, name) => {
+                blocking(move || api::repository(&owner, &name).map(|r| vec![r])).await?
+            }
+            Wanted::Search(text) => {
+                let limit = query.limit.unwrap_or(DEFAULT_SEARCH_LIMIT);
+                blocking(move || api::search(&text, limit)).await?
+            }
+        };
+        let root = root()?;
+        let mut result = SearchResult::default();
+        for repository in &found {
+            ctx.check_cancelled()?;
+            let Some(package) = available_package(repository) else {
+                continue;
+            };
+            match repo::find(&root, &package.id.name) {
+                Some(clone) => result.installed.push(installed_package(&clone).await),
+                None => result.available.push(package),
+            }
+        }
+        Ok(result)
+    }
+
+    async fn installed(&self, _ctx: &TaskContext) -> Result<Vec<Package>> {
+        let mut out = Vec::new();
+        for clone in repo::list(&root()?) {
+            out.push(installed_package(&clone).await);
+        }
+        Ok(out)
+    }
+
+    async fn updates(&self, ctx: &TaskContext) -> Result<Vec<PackageUpdate>> {
+        let mut out = Vec::new();
+        for clone in repo::list(&root()?) {
+            ctx.check_cancelled()?;
+            // Un repo borrado o sin red no debe esconder las actualizaciones de los demás.
+            if git::fetch_is_stale(&clone.path, FETCH_MAX_AGE)
+                && let Err(err) = git::fetch(&clone.path).await
+            {
+                ctx.log(format!("[github] {}: {err}", clone.key));
+                continue;
+            }
+            match git::behind(&clone.path).await {
+                Ok(Some((count, upstream))) if count > 0 => {
+                    let head = git::head(&clone.path).await?;
+                    let branch = repo::branch(&clone.path);
+                    out.push(PackageUpdate {
+                        id: PackageId::new(GemId::Github, ORIGIN, clone.key.clone()),
+                        from_version: version_of(branch.as_deref(), &head),
+                        to_version: version_of(branch.as_deref(), &upstream),
+                    });
+                }
+                Ok(_) => {}
+                Err(err) => ctx.log(format!("[github] {}: {err}", clone.key)),
+            }
+        }
+        Ok(out)
+    }
+
+    async fn install(&self, id: &PackageId, ctx: &TaskContext) -> Result<()> {
+        let (owner, name) = repo::parse_github(&id.name)
+            .ok_or_else(|| Error::Other(format!("no es un repositorio de GitHub: {}", id.name)))?;
+        let target = repo::target(&root()?, &owner, &name)
+            .ok_or_else(|| Error::Other(format!("nombre no válido: {}", id.name)))?;
+        if target.exists() {
+            return Err(Error::Other(format!(
+                "{} ya existe; no se sobrescribe",
+                target.display()
+            )));
+        }
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|err| Error::Other(format!("{}: {err}", parent.display())))?;
+        }
+        ctx.substatus(format!("Clonando {owner}/{name}"));
+        let result = git::clone(&repo::clone_url(&owner, &name), &target, ctx).await;
+        if result.is_err() {
+            // Un clon a medias (cancelado o sin red) no debe quedar como «instalado».
+            let _ = std::fs::remove_dir_all(&target);
+        }
+        result
+    }
+
+    async fn uninstall(&self, id: &PackageId, ctx: &TaskContext) -> Result<()> {
+        let clone = find(id)?;
+        if git::is_dirty(&clone.path).await? {
+            return Err(Error::Other(format!(
+                "{} tiene cambios sin guardar; no se borra. Si de verdad quieres tirarlos, borra {} a mano.",
+                clone.key,
+                clone.path.display()
+            )));
+        }
+        ctx.substatus(format!("Quitando {}", clone.key));
+        std::fs::remove_dir_all(&clone.path)
+            .map_err(|err| Error::Other(format!("{}: {err}", clone.path.display())))?;
+        // Si era el último repo de ese dueño, su carpeta vacía tampoco sirve.
+        if let Some(owner_dir) = clone.path.parent()
+            && owner_dir != root()?
+        {
+            let _ = std::fs::remove_dir(owner_dir);
+        }
+        Ok(())
+    }
+
+    async fn upgrade(&self, ids: &[PackageId], ctx: &TaskContext) -> Result<()> {
+        let total = ids.len().max(1);
+        for (done, id) in ids.iter().enumerate() {
+            ctx.check_cancelled()?;
+            let clone = find(id)?;
+            ctx.status(format!("Actualizando {}", clone.key));
+            ctx.progress(u8::try_from(done * 100 / total).ok());
+            git::pull(&clone.path, ctx).await?;
+        }
+        ctx.progress(Some(100));
+        Ok(())
+    }
+
+    async fn info(&self, id: &PackageId) -> Result<PackageInfo> {
+        if let Some(clone) = repo::find(&root()?, &id.name) {
+            let mut fields = vec![field("info.origin", ORIGIN)];
+            if let Some(url) = repo::origin_url(&clone.path) {
+                fields.push(field("info.repository", url));
+            }
+            if let Some(branch) = repo::branch(&clone.path) {
+                fields.push(field("info.branch", branch));
+            }
+            if let Ok(last) = git::last_commit(&clone.path).await {
+                fields.push(field("info.last_commit", last.replace('\t', " · ")));
+            }
+            fields.push(field("info.file", clone.path.to_string_lossy()));
+            return Ok(PackageInfo {
+                homepage: repo::origin_url(&clone.path),
+                fields,
+                ..PackageInfo::default()
+            });
+        }
+        // No clonado: lo que diga GitHub.
+        let (owner, name) =
+            repo::parse_github(&id.name).ok_or_else(|| Error::PackageNotFound(id.clone()))?;
+        let found = blocking(move || api::repository(&owner, &name)).await?;
+        let mut fields = vec![
+            field("info.origin", ORIGIN),
+            field("info.stars", found.stargazers_count.to_string()),
+        ];
+        if found.archived {
+            fields.push(field("info.archived", "sí"));
+        }
+        Ok(PackageInfo {
+            description: found.description.clone(),
+            homepage: Some(format!("https://github.com/{}", found.full_name)),
+            license: found.license_id().map(str::to_owned),
+            screenshots: Vec::new(),
+            fields,
+        })
+    }
+
+    async fn history(&self, _id: &PackageId) -> Result<Vec<HistoryEntry>> {
+        Ok(Vec::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_only_when_asked() {
+        assert_eq!(
+            wanted("The-Gekko/The-Gekko-Bauh"),
+            Wanted::Repository("The-Gekko".into(), "The-Gekko-Bauh".into())
+        );
+        assert_eq!(
+            wanted("gh: https://github.com/a/b"),
+            Wanted::Repository("a".into(), "b".into())
+        );
+        assert_eq!(wanted("GH:rust gui"), Wanted::Search("rust gui".into()));
+        assert_eq!(
+            wanted("firefox"),
+            Wanted::Nothing,
+            "texto suelto: no gasta la API"
+        );
+        assert_eq!(wanted("gh:"), Wanted::Nothing);
+        assert_eq!(
+            wanted("ñ"),
+            Wanted::Nothing,
+            "un prefijo cortado a media letra no truena"
+        );
+    }
+
+    #[test]
+    fn versions_show_branch_and_commit() {
+        assert_eq!(version_of(Some("main"), "abc1234"), "main@abc1234");
+        assert_eq!(version_of(None, "abc1234"), "abc1234");
+    }
+}

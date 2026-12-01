@@ -20,7 +20,6 @@ use crate::update::{self, UpdateInfo};
 pub const REMOTE_TTL: Duration = Duration::from_secs(60 * 60);
 /// La cabecera de un `.zsync` cabe de sobra en 8 KiB; el resto son sumas de bloques.
 const ZSYNC_HEADER_BYTES: &str = "0-8191";
-const USER_AGENT: &str = "gekko-bauh";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Published {
@@ -42,40 +41,7 @@ pub fn cache_dir() -> PathBuf {
 }
 
 fn curl(url: &str, range: Option<&str>) -> Result<Vec<u8>, String> {
-    let mut cmd = std::process::Command::new("curl");
-    cmd.args([
-        "--fail",
-        "--location",
-        "--silent",
-        "--show-error",
-        "--proto",
-        "=https",
-        "--proto-redir",
-        "=https",
-        "--max-time",
-        "30",
-        "--user-agent",
-        USER_AGENT,
-        "--header",
-        "Accept: application/vnd.github+json",
-    ]);
-    if let Some(range) = range {
-        cmd.args(["--range", range]);
-    }
-    let output = cmd
-        .arg("--")
-        .arg(url)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|err| format!("curl: {err}"))?;
-    if output.status.success() {
-        Ok(output.stdout)
-    } else {
-        Err(format!(
-            "{url}: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ))
-    }
+    gekko_core::net::get(url, range)
 }
 
 fn releases(owner: &str, repo: &str, tag: &str) -> Result<update::Release, String> {

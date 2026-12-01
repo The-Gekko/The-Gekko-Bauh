@@ -1,0 +1,21 @@
+[package]
+name = "gem-github"
+description = "Gem de GitHub de gekko-bauh: clonar repositorios y seguirles el paso"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+gekko-core.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json = "1"
+tokio = { workspace = true, features = ["process", "io-util"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

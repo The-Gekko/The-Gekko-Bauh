@@ -133,20 +133,33 @@ fn out(line: std::fmt::Arguments<'_>) {
 /// Los refs de Flatpak (`app/<id>/<arch>/<rama>`, `<id>//<rama>`) llevan `/`: primero se prueba el
 /// texto completo como nombre, y solo si no aparece se lee como `origen/nombre`.
 async fn find(backend: &Backend, target: &str) -> Option<PackageId> {
-    let search_text = search_term(target);
-    let result = backend.search(Query::new(search_text)).await.ok()?;
-    let ids: Vec<PackageId> = result
-        .installed
-        .into_iter()
-        .chain(result.available)
-        .map(|p| p.id)
-        .collect();
-    if let Some(id) = ids.iter().find(|id| id.name == target) {
-        return Some(id.clone());
+    // Primero con el nombre corto (`aur/pfetch` → `pfetch`); si nada coincide, con el texto tal cual,
+    // que es lo que entiende GitHub (`dueño/repo`).
+    let short = search_term(target);
+    let mut terms = vec![short];
+    if short != target {
+        terms.push(target);
     }
-    let (origin, name) = target.split_once('/')?;
-    ids.into_iter()
-        .find(|id| id.name == name && id.origin == origin)
+    for term in terms {
+        let Ok(result) = backend.search(Query::new(term)).await else {
+            continue;
+        };
+        let ids: Vec<PackageId> = result
+            .installed
+            .into_iter()
+            .chain(result.available)
+            .map(|p| p.id)
+            .collect();
+        if let Some(id) = ids.iter().find(|id| id.name == target) {
+            return Some(id.clone());
+        }
+        if let Some((origin, name)) = target.split_once('/')
+            && let Some(id) = ids.iter().find(|id| id.name == name && id.origin == origin)
+        {
+            return Some(id.clone());
+        }
+    }
+    None
 }
 
 fn not_found(name: &str) -> gekko_core::Result<()> {

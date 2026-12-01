@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/gekko-core", "crates/gekko-cli", "crates/gekko-ui", "crates/gem-arch", "crates/gem-flatpak", "crates/gem-eopkg", "crates/gekko-helper", "crates/gekko-gems", "crates/gekko-tray", "crates/gem-appimage"]
+members = ["crates/gekko-core", "crates/gekko-cli", "crates/gekko-ui", "crates/gem-arch", "crates/gem-flatpak", "crates/gem-eopkg", "crates/gekko-helper", "crates/gekko-gems", "crates/gekko-tray", "crates/gem-appimage", "crates/gem-github"]
 
 [workspace.package]
 version = "0.1.0"
@@ -14,6 +14,7 @@ gem-arch = { path = "crates/gem-arch", version = "0.1.0" }
 gem-flatpak = { path = "crates/gem-flatpak", version = "0.1.0" }
 gem-eopkg = { path = "crates/gem-eopkg", version = "0.1.0" }
 gem-appimage = { path = "crates/gem-appimage", version = "0.1.0" }
+gem-github = { path = "crates/gem-github", version = "0.1.0" }
 gekko-helper = { path = "crates/gekko-helper", version = "0.1.0" }
 gekko-gems = { path = "crates/gekko-gems", version = "0.1.0" }
 async-trait = "0.1"

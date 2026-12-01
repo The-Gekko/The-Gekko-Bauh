@@ -49,6 +49,13 @@ pub async fn available_with(config: &Config) -> Result<Vec<Arc<dyn Gem>>> {
         }
     }
 
+    if config.gem_enabled(GemId::Github) {
+        let github = gem_github::GithubGem::new();
+        if github.can_work().await.is_ok() {
+            gems.push(Arc::new(github));
+        }
+    }
+
     if !gems.is_empty() {
         return Ok(gems);
     }

@@ -633,6 +633,7 @@ dependencies = [
  "gem-arch",
  "gem-eopkg",
  "gem-flatpak",
+ "gem-github",
 ]
 
 [[package]]
@@ -717,6 +718,17 @@ dependencies = [
  "async-trait",
  "gekko-core",
  "libflatpak",
+ "tokio",
+]
+
+[[package]]
+name = "gem-github"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "gekko-core",
+ "serde",
+ "serde_json",
  "tokio",
 ]
 
