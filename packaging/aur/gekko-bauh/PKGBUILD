@@ -43,7 +43,7 @@ conflicts=("$_name-git")
 options=('!lto' '!debug')
 
 source=("$_name-$pkgver.tar.gz::https://github.com/The-Gekko/The-Gekko-Bauh/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('SKIP')
+sha256sums=('c8ce285970669da5f078ac52d1193769264b87e38d5dc162732ebf0f489ecf09')
 
 prepare() {
   cd "The-Gekko-Bauh-$pkgver"
