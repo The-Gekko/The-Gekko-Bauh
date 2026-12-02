@@ -58,3 +58,161 @@ tray-unknown-option = unbekannte Option: { $option }
 ## Values
 
 value-yes = ja
+
+## Gemeinsam für alle Quellen
+
+error-not-installed = { $tool } ist nicht installiert
+error-no-home = $HOME ist nicht gesetzt
+error-unexpected-github-response = unerwartete Antwort von GitHub: { $error }
+nothing-to-update = es gibt nichts zu aktualisieren
+confirm-uninstall-title = Deinstallieren
+status-upgrading-name = { $name } wird aktualisiert
+status-upgrading-count =
+    { $count ->
+        [one] { $count } Paket wird aktualisiert
+       *[other] { $count } Pakete werden aktualisiert
+    }
+status-removing = { $name } wird entfernt
+substatus-searching = { $gem }: Suche läuft
+command-exit-status = beendet mit { $status }
+
+## Root-Helfer (Client-Seite)
+
+helper-waiting-authorization = Warte auf Autorisierung
+helper-missing = der Helfer { $bus } ist nicht installiert: die Dateien aus data/dbus und data/polkit werden benötigt
+helper-system-bus = Systembus: { $error }
+
+## Flatpak
+
+flatpak-checking-remotes = flatpak: Remotes werden abgefragt
+flatpak-confirm-uninstall = { $name } wirklich deinstallieren? Die Daten in ~/.var/app bleiben erhalten.
+flatpak-upgrading-scope = Flatpak wird aktualisiert ({ $scope })
+flatpak-invalid-origin = ungültige Flatpak-Herkunft: { $origin }
+flatpak-invalid-value = ungültiger Wert für flatpak: { $value }
+flatpak-system-installation = Systeminstallation: { $error }
+
+## Solus (eopkg)
+
+eopkg-timeout = die maximale Wartezeit wurde überschritten
+eopkg-reading-installed = eopkg: Installiertes wird gelesen
+eopkg-checking-updates = eopkg: Suche nach Aktualisierungen
+eopkg-index-stale = Der Index der Paketquellen ist veraltet: die Liste kann unvollständig sein. Er wird beim Aktualisieren synchronisiert.
+eopkg-confirm-uninstall = { $name } wirklich deinstallieren? Verwaiste Abhängigkeiten werden ebenfalls entfernt.
+eopkg-removing-list = Wird entfernt: { $packages }
+eopkg-syncing = Die Solus-Paketquellen werden synchronisiert
+eopkg-appeared-on-sync = nach der Synchronisierung hinzugekommen
+eopkg-confirm-upgrade-title = Solus-Pakete aktualisieren
+eopkg-confirm-upgrade-body = eopkg aktualisiert sie in einem einzigen Vorgang:
+
+## GitHub
+
+github-git-timeout = git hat zu lange gebraucht
+github-not-a-repo = kein GitHub-Repository: { $name }
+github-invalid-name = ungültiger Name: { $name }
+github-target-exists = { $path } existiert bereits; es wird nicht überschrieben
+github-cloning = { $repo } wird geklont
+github-dirty = { $repo } hat ungespeicherte Änderungen; es wird nicht gelöscht. Wenn du sie wirklich verwerfen willst, lösche { $path } von Hand.
+
+## AppImage
+
+appimage-file-missing = { $name }: die .AppImage-Datei wurde nicht gefunden
+appimage-no-update-info = { $name } enthält keine Aktualisierungsinformationen
+appimage-checking-published = Veröffentlichte Version von { $name } wird abgefragt
+appimage-already-latest = { $name } ist bereits auf der veröffentlichten Version
+appimage-invalid-file-name = { $name }: der veröffentlichte Dateiname ist ungültig
+appimage-downloading = { $file } wird heruntergeladen
+appimage-downloading-url = lade { $url } herunter
+appimage-verifying = { $file } wird geprüft
+appimage-sha1-mismatch = { $file }: der SHA-1 des Downloads stimmt nicht mit dem veröffentlichten überein; nicht installiert
+appimage-no-sha1 = { $file }: das Release veröffentlicht keine .zsync mit SHA-1; dem HTTPS-Download wird vertraut
+appimage-updated = { $name } aktualisiert
+appimage-unsupported-arch = AppImage funktioniert nur auf x86_64 und aarch64
+appimage-no-catalog = AppImages aus einem Katalog zu installieren ist noch nicht möglich
+appimage-source-github-url = GitHub { $repo } (über die Download-URL)
+appimage-release-missing = { $repo } hat kein Release „{ $tag }“
+appimage-nothing-matches = { $repo } { $tag }: nichts passt zu { $pattern }
+appimage-invalid-zsync = { $url }: keine gültige .zsync
+appimage-not-https = { $name }: der Download ist nicht HTTPS
+
+## Arch (pacman und AUR)
+
+arch-aur-no-response = keine Antwort: { $error }
+arch-aur-search-failed = die Suche ist fehlgeschlagen: { $error }
+arch-computing-upgrade = Aktualisierung wird berechnet
+arch-confirm-upgrade-title = Pakete aktualisieren
+arch-confirm-upgrade-body = Prüfe, was aktualisiert wird. Was du abwählst, bleibt auf der aktuellen Version.
+arch-repositories = Paketquellen
+arch-missing-build-tools-title = Es fehlen Werkzeuge zum Bauen
+arch-missing-build-tools-body = AUR-Pakete müssen gebaut werden, und dafür muss Folgendes installiert werden:
+arch-resolving-aur = AUR-Abhängigkeiten werden aufgelöst
+arch-repo-dependency = Abhängigkeit aus den Paketquellen
+arch-aur-builds = AUR, wird gebaut: { $packages }
+arch-confirm-aur-title = Aus dem AUR installieren
+arch-confirm-aur-body =
+    { $count ->
+        [one] Für { $targets } muss { $count } AUR-Paket gebaut werden. Vor dem Bauen kannst du jedes PKGBUILD prüfen.
+       *[other] Für { $targets } müssen { $count } AUR-Pakete gebaut werden. Vor dem Bauen kannst du jedes PKGBUILD prüfen.
+    }
+arch-downloading-aur = { $name } wird aus dem AUR heruntergeladen
+arch-review-pkgbuild = Prüfe das PKGBUILD von { $name }
+arch-installing-repo-deps = Abhängigkeiten aus den Paketquellen werden installiert
+arch-building = { $name } wird gebaut
+arch-makepkg-incomplete = makepkg hat nicht alle Pakete von { $name } erzeugt: { $files }
+arch-will-be-removed = wird entfernt
+arch-installed-version = { $version } (installiert)
+arch-no-local-db = { $path } existiert nicht
+arch-reading-local-db = arch: lokale Datenbank wird gelesen
+arch-checking-aur = arch: AUR wird abgefragt
+arch-syncing-databases = Die pacman-Datenbanken werden synchronisiert
+arch-sync-failed = die neuen Datenbanken konnten nicht heruntergeladen werden ({ $error }); es werden die des Systems verwendet
+arch-checking-aur-status = AUR wird abgefragt
+arch-not-in-any-repo = { $name } ist in keiner Paketquelle und nicht im AUR
+arch-computing-dependencies = Abhängigkeiten werden berechnet
+arch-confirm-install-title = Installation bestätigen
+arch-confirm-install-body = Für die Installation von { $name } ändern sich auch diese Pakete:
+arch-checking-dependencies = Abhängigkeiten werden geprüft
+arch-confirm-uninstall = { $name } wirklich deinstallieren?
+arch-skipped-local = in keiner Paketquelle und nicht im AUR, werden übersprungen: { $names }
+arch-in-ignorepkg = { $name } steht in IgnorePkg in /etc/pacman.conf; entferne es dort, um es wieder zu aktualisieren
+arch-not-installed = { $name } ist nicht installiert
+arch-already-at = { $name } ist bereits auf { $version }
+arch-searching-version = Suche { $name } { $version }
+arch-version-unavailable = { $name } { $version } ist nicht im Cache, und das Arch Linux Archive enthält nur die offiziellen Paketquellen ({ $name } stammt aus { $origin })
+arch-confirm-downgrade-title = Zurück zu { $name } { $version }
+arch-confirm-downgrade-from-archive = { $name } geht von { $installed } auf { $version }, heruntergeladen aus dem Arch Linux Archive mit Signatur.
+arch-confirm-downgrade-from-cache = { $name } geht von { $installed } auf { $version }, aus dem lokalen Cache.
+arch-ignore-after-downgrade = Keine Aktualisierungen für { $name } anbieten
+arch-ignore-after-downgrade-why = Sonst hebt die nächste Aktualisierung die Version wieder an
+arch-downloading-version = { $name } { $version } wird heruntergeladen
+arch-invalid-version = ungültige Version: { $version }
+arch-archive-no-signature = { $name } { $version }: im Arch-Archiv fehlt die Signatur (.sig); ohne sie wird nicht installiert
+arch-archive-missing = { $name } { $version } ist weder im Cache noch im Arch Linux Archive
+arch-archive-trying = versuche { $url }
+arch-archive-downloaded = heruntergeladen: { $path }
+arch-pacman-conf-unreadable = pacman.conf konnte nicht gelesen werden: { $error }
+arch-plan-needs = { $package } braucht { $dependency }
+arch-plan-unresolved = nicht aufgelöste Abhängigkeiten: { $details }
+arch-plan-conflict = { $package } steht in Konflikt mit { $other }
+arch-plan-conflicts = Konflikte: { $details }
+arch-plan-invalid-arch = ungültige Architektur: { $names }
+arch-not-in-repos = { $name } ist nicht in den Paketquellen
+arch-aur-not-found = { $name } ist nicht im AUR
+arch-aur-unsatisfiable = { $needed_by } braucht { $dependency }, das weder installiert noch in den Paketquellen oder im AUR ist
+arch-aur-cycle = zirkuläre Abhängigkeiten: { $chain }
+arch-aur-no-pkgbuild = { $name }: das AUR-Repository hat kein PKGBUILD
+
+## CLI
+
+cli-usage = Aufruf: gekko-bauh-cli [--mock] <search TEXT | installed | updates | install [HERKUNFT/]NAME | remove NAME | upgrade [NAME...] | history NAME | downgrade NAME VERSION>
+cli-nothing-to-apply = es gibt keine Aktualisierungen anzuwenden
+cli-package-not-found = Paket nicht gefunden: { $name }
+cli-continue = Fortfahren? [j/N]
+
+## Infobereich (Hilfe)
+
+tray-usage =
+    Aufruf: gekko-bauh-tray [--interval MINUTEN] [--no-notify]
+
+      --interval MINUTEN  wie oft nach Aktualisierungen gesucht wird (sonst `updates.check_interval`
+                          aus ~/.config/gekko-bauh/config.toml, oder 5)
+      --no-notify         nur das Symbol, keine Desktop-Benachrichtigungen (sonst `updates.notifications`)

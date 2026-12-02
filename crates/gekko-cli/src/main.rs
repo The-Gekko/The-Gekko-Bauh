@@ -189,7 +189,7 @@ async fn ask(req: &gekko_core::ConfirmRequest) -> gekko_core::ConfirmResponse {
     .unwrap_or_default();
     let accepted = matches!(
         line.trim().to_lowercase().as_str(),
-        "s" | "si" | "sí" | "y" | "yes"
+        "s" | "si" | "sí" | "sì" | "sim" | "y" | "yes" | "j" | "ja" | "o" | "oui"
     );
     gekko_core::ConfirmResponse {
         id: req.id,
