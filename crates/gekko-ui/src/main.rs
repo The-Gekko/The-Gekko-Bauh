@@ -2,11 +2,12 @@
 
 mod app;
 mod confirm;
+mod icons;
 mod settings;
 mod state;
 mod theme;
 
-use app::{AppInit, GekkoApp, PAGE_SIZE, build_package_row};
+use app::{AppInit, GekkoApp, PAGE_SIZE, build_appimage_file_dialog, build_package_row};
 use gekko_core::{
     Backend, Config, ConfirmOption, ConfirmRequest, Error, Event, GemId, MessageLevel, Package,
     PackageId, PackageKind, Query, RequestId, TaskId,
@@ -115,6 +116,23 @@ fn run_self_test(rt: &tokio::runtime::Runtime, mock_only: bool) -> ExitCode {
         "[SETTINGS OK] ventana GTK4 de ajustes, Config e i18n (idioma activo: {}) verificados",
         gekko_i18n::language()
     );
+
+    // 1c. Verificar diálogo FileDialog para importar *.AppImage y clasificador de iconos.
+    let import_dialog = build_appimage_file_dialog();
+    assert!(import_dialog.default_filter().is_some());
+    assert_eq!(
+        icons::classify_icon_source(Some("/tmp/icon.svg")),
+        icons::IconSource::FilePath("/tmp/icon.svg")
+    );
+    assert_eq!(
+        icons::classify_icon_source(Some("firefox")),
+        icons::IconSource::ThemeName("firefox")
+    );
+    assert_eq!(
+        icons::classify_icon_source(None),
+        icons::IconSource::Fallback
+    );
+    println!("[IMPORT/ICONS OK] FileDialog (*.AppImage) y clasificador de iconos verificados");
 
     // 2. Verificar todos los flujos del mock (install, error, uninstall, upgrade, ignore, downgrade, cancel).
     let mock_result = rt.block_on(verify_mock_flows());
@@ -376,6 +394,24 @@ fn verify_real_arch(rt: &tokio::runtime::Runtime) -> gekko_core::Result<()> {
         .iter()
         .filter(|p| p.id.gem == GemId::Github)
         .count();
+    let file_icon_count = installed
+        .iter()
+        .filter(|p| {
+            matches!(
+                icons::classify_icon_source(p.icon.as_deref()),
+                icons::IconSource::FilePath(_)
+            )
+        })
+        .count();
+    let theme_icon_count = installed
+        .iter()
+        .filter(|p| {
+            matches!(
+                icons::classify_icon_source(p.icon.as_deref()),
+                icons::IconSource::ThemeName(_)
+            )
+        })
+        .count();
 
     let t_rows = Instant::now();
     let list_box = gtk4::ListBox::new();
@@ -385,16 +421,34 @@ fn verify_real_arch(rt: &tokio::runtime::Runtime) -> gekko_core::Result<()> {
     }
     let batch_ms = t_rows.elapsed().as_millis();
     println!(
-        "[REAL OK] installed -> {} paquetes (Arch: {}, Flatpak: {}, AppImage: {}, GitHub: {}) en {} ms; primer lote de {} filas GTK4 en {} ms",
+        "[REAL OK] installed -> {} paquetes (Arch: {}, Flatpak: {}, AppImage: {}, GitHub: {}; iconos archivo: {}, tema: {}) en {} ms; primer lote de {} filas GTK4 en {} ms",
         installed.len(),
         arch_count,
         flatpak_count,
         appimage_count,
         github_count,
+        file_icon_count,
+        theme_icon_count,
         load_ms,
         installed.len().min(PAGE_SIZE),
         batch_ms
     );
+
+    if let Some(pkg_with_file_icon) = installed.iter().find(|p| {
+        matches!(
+            icons::classify_icon_source(p.icon.as_deref()),
+            icons::IconSource::FilePath(_)
+        )
+    }) {
+        let path = pkg_with_file_icon.icon.as_deref().unwrap_or_default();
+        let tex_loaded = icons::load_texture_sync(path).is_some();
+        let _img = icons::build_package_icon(pkg_with_file_icon, 48);
+        println!(
+            "[REAL OK] icono archivo ({}) -> textura cargada: {} ({path})",
+            pkg_with_file_icon.display_name, tex_loaded
+        );
+    }
+    assert!(icons::load_texture_sync("/nonexistent/gekko-bauh-icon.svg").is_none());
 
     if let Some(fp) = installed.iter().find(|p| p.id.gem == GemId::Flatpak) {
         let fp_row = build_package_row(fp, false, false, None);

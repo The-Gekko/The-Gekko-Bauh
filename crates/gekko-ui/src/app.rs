@@ -1,6 +1,7 @@
 //! Ventana principal de `gekko-bauh` (GTK4 + relm4, con `gekko-gems` real o `--mock`).
 
 use crate::confirm::show_confirm_dialog;
+use crate::icons::build_package_icon;
 use crate::settings::show_settings_dialog;
 use crate::state::{
     StatusFilter, UiState, format_appimage_origin, format_flatpak_origin, format_github_origin,
@@ -17,6 +18,7 @@ use gekko_i18n::t;
 use gtk4::prelude::*;
 use relm4::{Component, ComponentParts, ComponentSender};
 use std::fmt;
+use std::path::PathBuf;
 use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
 
@@ -71,6 +73,11 @@ pub enum AppInput {
     LoadMoreRows,
     SelectPackage(PackageId),
     Install(PackageId),
+    OpenImportAppImage,
+    InstallFile {
+        gem: GemId,
+        path: PathBuf,
+    },
     Uninstall(PackageId),
     Upgrade(Vec<PackageId>),
     UpgradeAll,
@@ -123,6 +130,7 @@ pub struct AppWidgets {
     status_updates_btn: gtk4::ToggleButton,
     gem_chips_box: gtk4::Box,
     gem_buttons: Vec<(Option<GemId>, gtk4::ToggleButton)>,
+    import_appimage_btn: gtk4::Button,
     notices_box: gtk4::Box,
     col_pkg_label: gtk4::Label,
     list_box: gtk4::ListBox,
@@ -417,6 +425,17 @@ impl Component for GekkoApp {
         }
         second_row.append(&gem_chips_box);
 
+        let import_appimage_btn = gtk4::Button::with_label(&t!("ui-import-appimage"));
+        import_appimage_btn.add_css_class("gekko-btn");
+        import_appimage_btn.set_visible(is_mock || gems.contains(&GemId::AppImage));
+        {
+            let tx = sender.input_sender().clone();
+            import_appimage_btn.connect_clicked(move |_| {
+                let _ = tx.send(AppInput::OpenImportAppImage);
+            });
+        }
+        second_row.append(&import_appimage_btn);
+
         if is_mock {
             let spacer = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
             spacer.set_hexpand(true);
@@ -689,6 +708,7 @@ impl Component for GekkoApp {
             status_updates_btn,
             gem_chips_box,
             gem_buttons,
+            import_appimage_btn,
             notices_box,
             col_pkg_label,
             list_box,
@@ -790,6 +810,37 @@ impl Component for GekkoApp {
                 let tx = sender.input_sender().clone();
                 tokio::spawn(async move {
                     let unsupported = finish_mutation(backend.install(id).await).await;
+                    let _ = tx.send(AppInput::MutationDone(unsupported));
+                });
+            }
+            AppInput::OpenImportAppImage => {
+                if self.mutation_running {
+                    return;
+                }
+                let dialog = build_appimage_file_dialog();
+                let tx = sender.input_sender().clone();
+                dialog.open(Some(root), gtk4::gio::Cancellable::NONE, move |res| {
+                    if let Ok(file) = res
+                        && let Some(path) = file.path()
+                    {
+                        let _ = tx.send(AppInput::InstallFile {
+                            gem: GemId::AppImage,
+                            path,
+                        });
+                    }
+                });
+            }
+            AppInput::InstallFile { gem, path } => {
+                if self.mutation_running {
+                    return;
+                }
+                self.mutation_running = true;
+                self.log_visible = true;
+                self.list_rev += 1;
+                let backend = self.backend.clone();
+                let tx = sender.input_sender().clone();
+                tokio::spawn(async move {
+                    let unsupported = finish_mutation(backend.install_file(gem, path).await).await;
                     let _ = tx.send(AppInput::MutationDone(unsupported));
                 });
             }
@@ -1069,6 +1120,12 @@ impl Component for GekkoApp {
             .upgrade_all_btn
             .set_sensitive(update_count > 0 && !self.mutation_running);
         widgets.refresh_btn.set_sensitive(!self.mutation_running);
+        widgets
+            .import_appimage_btn
+            .set_visible(self.is_mock || self.backend.gem_ids().contains(&GemId::AppImage));
+        widgets
+            .import_appimage_btn
+            .set_sensitive(!self.mutation_running);
 
         // Filtros
         if widgets.rendered_filters_rev != self.filters_rev {
@@ -1340,6 +1397,10 @@ pub fn build_package_row(
     hbox.set_valign(gtk4::Align::Center);
     let from_aur = is_aur_package(pkg);
 
+    // Icono del paquete (archivo en segundo plano, nombre del tema o genérico de la fuente)
+    let icon_img = build_package_icon(pkg, 32);
+    hbox.append(&icon_img);
+
     // Columna 1: Nombre, resumen e id técnico
     let info_col = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
     info_col.set_hexpand(true);
@@ -1592,12 +1653,21 @@ fn render_inspector(
         widgets.inspector_stack.set_visible_child_name("info");
     }
 
-    // Cabecera de la ficha
+    // Cabecera de la ficha (icono 48 px + nombre + id/origen)
+    let header_top = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+    header_top.set_valign(gtk4::Align::Center);
+
+    let inspector_icon = build_package_icon(pkg, 48);
+    header_top.append(&inspector_icon);
+
+    let title_col = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+    title_col.set_hexpand(true);
+
     let title = gtk4::Label::new(Some(&pkg.display_name));
     title.add_css_class("gekko-title");
     title.set_halign(gtk4::Align::Start);
     title.set_wrap(true);
-    widgets.inspector_header.append(&title);
+    title_col.append(&title);
 
     let id_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
     let id_text = if pkg.id.gem == GemId::Flatpak {
@@ -1624,7 +1694,9 @@ fn render_inspector(
         origin_chip.add_css_class("gekko-badge-arch");
     }
     id_row.append(&origin_chip);
-    widgets.inspector_header.append(&id_row);
+    title_col.append(&id_row);
+    header_top.append(&title_col);
+    widgets.inspector_header.append(&header_top);
 
     let action_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
     if pkg.is_installed() {
@@ -1941,6 +2013,25 @@ fn clear_list_box(list: &gtk4::ListBox) {
     while let Some(child) = list.first_child() {
         list.remove(&child);
     }
+}
+
+/// Construye el `gtk4::FileDialog` filtrado a `*.AppImage` (también verificable en `--self-test`).
+pub fn build_appimage_file_dialog() -> gtk4::FileDialog {
+    let filter = gtk4::FileFilter::new();
+    let filter_name = t!("ui-import-appimage-filter");
+    filter.set_name(Some(&filter_name));
+    filter.add_pattern("*.AppImage");
+    filter.add_pattern("*.appimage");
+
+    let filters = gtk4::gio::ListStore::new::<gtk4::FileFilter>();
+    filters.append(&filter);
+
+    let dialog = gtk4::FileDialog::new();
+    dialog.set_title(&t!("ui-import-appimage"));
+    dialog.set_modal(true);
+    dialog.set_filters(Some(&filters));
+    dialog.set_default_filter(Some(&filter));
+    dialog
 }
 
 /// Suscribe una tarea asíncrona al flujo de eventos del `Backend` actual.

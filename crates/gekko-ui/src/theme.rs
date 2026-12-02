@@ -436,6 +436,10 @@ list.gekko-list row:selected {{
     color: @gekko_fg_muted;
 }}
 
+.gekko-pkg-icon {{
+    border-radius: 6px;
+}}
+
 .gekko-badge {{
     border-radius: 10px;
     padding: 2px 8px;
