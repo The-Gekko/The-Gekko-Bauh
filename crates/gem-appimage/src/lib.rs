@@ -54,11 +54,11 @@ where
 }
 
 fn root() -> Result<PathBuf> {
-    store::install_root().ok_or_else(|| Error::Other("no hay $HOME".into()))
+    store::install_root().ok_or_else(|| Error::Other(gekko_i18n::t!("error-no-home")))
 }
 
 fn apps_dir() -> Result<PathBuf> {
-    store::applications_dir().ok_or_else(|| Error::Other("no hay $HOME".into()))
+    store::applications_dir().ok_or_else(|| Error::Other(gekko_i18n::t!("error-no-home")))
 }
 
 fn io_err(path: &Path, err: std::io::Error) -> Error {
@@ -196,36 +196,51 @@ async fn download(url: &str, dest: &Path, ctx: &TaskContext) -> Result<()> {
 async fn upgrade_one(installed: store::Installed, ctx: &TaskContext) -> Result<()> {
     let name = installed.record.name.clone();
     let Some(old_file) = installed.file.clone() else {
-        return Err(Error::Other(format!(
-            "{name}: no se encontró su archivo .AppImage"
+        return Err(Error::Other(gekko_i18n::t!(
+            "appimage-file-missing",
+            name = name.as_str()
         )));
     };
     let Some((_, info)) = update_info(&installed) else {
-        return Err(Error::Unsupported(format!(
-            "{name} no trae información de actualización"
+        return Err(Error::Unsupported(gekko_i18n::t!(
+            "appimage-no-update-info",
+            name = name.as_str()
         )));
     };
 
-    ctx.substatus(format!("Consultando la versión publicada de {name}"));
+    ctx.substatus(gekko_i18n::t!(
+        "appimage-checking-published",
+        name = name.as_str()
+    ));
     let published = blocking(move || remote::fetch(&info).map_err(Error::Other)).await?;
     let outdated = {
         let (file, published) = (old_file.clone(), published.clone());
         blocking(move || is_outdated(&published, &file).map_err(|err| io_err(&file, err))).await?
     };
     if !outdated {
-        ctx.log(format!("{name} ya está en la versión publicada"));
+        ctx.log(gekko_i18n::t!(
+            "appimage-already-latest",
+            name = name.as_str()
+        ));
         return Ok(());
     }
     let file_name = new_file_name(&published).ok_or_else(|| {
-        Error::Other(format!(
-            "{name}: el nombre del archivo publicado no es válido"
+        Error::Other(gekko_i18n::t!(
+            "appimage-invalid-file-name",
+            name = name.as_str()
         ))
     })?;
 
     ctx.check_cancelled()?;
     let part = installed.dir.join(format!(".{file_name}.part"));
-    ctx.substatus(format!("Descargando {file_name}"));
-    ctx.log(format!("descargando {}", published.download_url));
+    ctx.substatus(gekko_i18n::t!(
+        "appimage-downloading",
+        file = file_name.as_str()
+    ));
+    ctx.log(gekko_i18n::t!(
+        "appimage-downloading-url",
+        url = published.download_url.as_str()
+    ));
     if let Err(err) = download(&published.download_url, &part, ctx).await {
         let _ = std::fs::remove_file(&part);
         return Err(err);
@@ -233,21 +248,25 @@ async fn upgrade_one(installed: store::Installed, ctx: &TaskContext) -> Result<(
 
     match &published.sha1 {
         Some(expected) => {
-            ctx.substatus(format!("Comprobando {file_name}"));
+            ctx.substatus(gekko_i18n::t!(
+                "appimage-verifying",
+                file = file_name.as_str()
+            ));
             let downloaded = {
                 let part = part.clone();
-                blocking(move || remote::sha1_file(&part).map_err(|err| io_err(&part, err)))
-                    .await?
+                blocking(move || remote::sha1_file(&part).map_err(|err| io_err(&part, err))).await?
             };
             if downloaded != *expected {
                 let _ = std::fs::remove_file(&part);
-                return Err(Error::Other(format!(
-                    "{file_name}: el SHA-1 de la descarga no coincide con el publicado; no se instaló"
+                return Err(Error::Other(gekko_i18n::t!(
+                    "appimage-sha1-mismatch",
+                    file = file_name.as_str()
                 )));
             }
         }
-        None => ctx.log(format!(
-            "{file_name}: el release no publica un .zsync con su SHA-1; se confía en la descarga por HTTPS"
+        None => ctx.log(gekko_i18n::t!(
+            "appimage-no-sha1",
+            file = file_name.as_str()
         )),
     }
 
@@ -271,7 +290,7 @@ async fn upgrade_one(installed: store::Installed, ctx: &TaskContext) -> Result<(
         store::write_record(&installed.dir, &record).map_err(|err| io_err(&installed.dir, err))
     })
     .await?;
-    ctx.log(format!("{name} actualizada"));
+    ctx.log(gekko_i18n::t!("appimage-updated", name = name.as_str()));
     Ok(())
 }
 
@@ -285,11 +304,14 @@ impl Gem for AppImageGem {
         if !matches!(std::env::consts::ARCH, "x86_64" | "aarch64") {
             return Err(Error::GemUnavailable(
                 GemId::AppImage,
-                "AppImage solo en x86_64 y aarch64".into(),
+                gekko_i18n::t!("appimage-unsupported-arch"),
             ));
         }
         if !Path::new("/usr/bin/curl").exists() {
-            return Err(Error::GemUnavailable(GemId::AppImage, "falta curl".into()));
+            return Err(Error::GemUnavailable(
+                GemId::AppImage,
+                gekko_i18n::t!("error-not-installed", tool = "curl"),
+            ));
         }
         Ok(())
     }
@@ -371,15 +393,16 @@ impl Gem for AppImageGem {
     }
 
     async fn install(&self, _id: &PackageId, _ctx: &TaskContext) -> Result<()> {
-        Err(Error::Unsupported(
-            "instalar AppImage desde un catálogo todavía no está".into(),
-        ))
+        Err(Error::Unsupported(gekko_i18n::t!("appimage-no-catalog")))
     }
 
     async fn uninstall(&self, id: &PackageId, ctx: &TaskContext) -> Result<()> {
         let installed = find(id)?;
         let apps = apps_dir()?;
-        ctx.substatus(format!("Quitando {}", installed.record.name));
+        ctx.substatus(gekko_i18n::t!(
+            "status-removing",
+            name = installed.record.name.as_str()
+        ));
         let dir = installed.dir.clone();
         blocking(move || store::remove(&installed, &apps).map_err(|err| io_err(&dir, err))).await
     }
@@ -389,7 +412,10 @@ impl Gem for AppImageGem {
         for (done, id) in ids.iter().enumerate() {
             ctx.check_cancelled()?;
             let installed = find(id)?;
-            ctx.status(format!("Actualizando {}", installed.record.name));
+            ctx.status(gekko_i18n::t!(
+                "status-upgrading-name",
+                name = installed.record.name.as_str()
+            ));
             ctx.progress(u8::try_from(done * 100 / total.max(1)).ok());
             upgrade_one(installed, ctx).await?;
         }
@@ -409,7 +435,10 @@ impl Gem for AppImageGem {
             }
             let source = match update_info(&installed) {
                 Some((_, update::UpdateInfo::GithubAsset { owner, repo, .. })) => {
-                    format!("GitHub {owner}/{repo} (por la URL de descarga)")
+                    gekko_i18n::t!(
+                        "appimage-source-github-url",
+                        repo = format!("{owner}/{repo}")
+                    )
                 }
                 Some((text, _)) => text,
                 None => "—".into(),

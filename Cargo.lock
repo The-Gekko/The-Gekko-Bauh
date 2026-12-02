@@ -679,6 +679,7 @@ version = "0.1.0"
 dependencies = [
  "futures-util",
  "gekko-core",
+ "gekko-i18n",
  "tokio",
  "zbus 6.5.0",
 ]
@@ -725,6 +726,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "gekko-core",
+ "gekko-i18n",
  "serde",
  "serde_json",
  "sha1",
@@ -753,6 +755,7 @@ dependencies = [
  "futures-util",
  "gekko-core",
  "gekko-helper",
+ "gekko-i18n",
  "regex",
  "sha1",
  "tokio",
@@ -765,6 +768,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "gekko-core",
+ "gekko-i18n",
  "libflatpak",
  "tokio",
 ]
@@ -775,6 +779,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "gekko-core",
+ "gekko-i18n",
  "serde",
  "serde_json",
  "tokio",

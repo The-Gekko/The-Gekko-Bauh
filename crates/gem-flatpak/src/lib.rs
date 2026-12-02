@@ -49,7 +49,12 @@ impl FlatpakGem {
     fn scope_of(id: &PackageId) -> Result<(Scope, String)> {
         parse_origin(&id.origin)
             .map(|(scope, remote)| (scope, remote.to_string()))
-            .ok_or_else(|| Error::Other(format!("origen de flatpak no válido: {}", id.origin)))
+            .ok_or_else(|| {
+                Error::Other(gekko_i18n::t!(
+                    "flatpak-invalid-origin",
+                    origin = id.origin.as_str()
+                ))
+            })
     }
 }
 
@@ -95,7 +100,7 @@ impl Gem for FlatpakGem {
         } else {
             Err(Error::GemUnavailable(
                 GemId::Flatpak,
-                "flatpak no está instalado".into(),
+                gekko_i18n::t!("error-not-installed", tool = "flatpak"),
             ))
         }
     }
@@ -105,7 +110,7 @@ impl Gem for FlatpakGem {
         if text.is_empty() {
             return Ok(SearchResult::default());
         }
-        ctx.substatus("flatpak: buscando");
+        ctx.substatus(gekko_i18n::t!("substatus-searching", gem = "flatpak"));
         let installed = Self::blocking(refs::list_installed).await?;
         let by_id_branch: HashMap<(&str, &str), &Installed> = installed
             .iter()
@@ -151,7 +156,7 @@ impl Gem for FlatpakGem {
     }
 
     async fn updates(&self, ctx: &TaskContext) -> Result<Vec<PackageUpdate>> {
-        ctx.substatus("flatpak: consultando los remotos");
+        ctx.substatus(gekko_i18n::t!("flatpak-checking-remotes"));
         let updates = Self::blocking(refs::list_updates).await?;
         Ok(updates
             .iter()
@@ -174,7 +179,7 @@ impl Gem for FlatpakGem {
 
     async fn install(&self, id: &PackageId, ctx: &TaskContext) -> Result<()> {
         let (scope, remote) = Self::scope_of(id)?;
-        ctx.status(format!("Instalando {}", id.name));
+        ctx.status(gekko_i18n::t!("task-install", name = id.name.as_str()));
         cli::run(
             cli::Op::Install {
                 remote: &remote,
@@ -190,11 +195,8 @@ impl Gem for FlatpakGem {
         let (scope, _) = Self::scope_of(id)?;
         let answer = ctx
             .confirm(
-                "Desinstalar",
-                format!(
-                    "¿Seguro que quieres desinstalar {}? Sus datos en ~/.var/app se conservan.",
-                    id.name
-                ),
+                gekko_i18n::t!("confirm-uninstall-title"),
+                gekko_i18n::t!("flatpak-confirm-uninstall", name = id.name.as_str()),
                 Vec::new(),
                 false,
             )
@@ -202,7 +204,7 @@ impl Gem for FlatpakGem {
         if !answer.accepted {
             return Err(Error::Cancelled);
         }
-        ctx.status(format!("Desinstalando {}", id.name));
+        ctx.status(gekko_i18n::t!("task-uninstall", name = id.name.as_str()));
         cli::run(cli::Op::Uninstall { full_ref: &id.name }, scope, ctx).await
     }
 
@@ -229,7 +231,10 @@ impl Gem for FlatpakGem {
             refs_to_update.dedup();
         }
         for (scope, refs_to_update) in by_scope.values() {
-            ctx.status(format!("Actualizando Flatpak ({})", scope.as_str()));
+            ctx.status(gekko_i18n::t!(
+                "flatpak-upgrading-scope",
+                scope = scope.as_str()
+            ));
             cli::run(
                 cli::Op::Update {
                     refs: refs_to_update,

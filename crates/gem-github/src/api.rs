@@ -51,13 +51,14 @@ impl Repository {
 }
 
 pub fn parse_repository(body: &[u8]) -> Result<Repository, String> {
-    serde_json::from_slice(body).map_err(|err| format!("respuesta de GitHub inesperada: {err}"))
+    serde_json::from_slice(body)
+        .map_err(|err| gekko_i18n::t!("error-unexpected-github-response", error = err.to_string()))
 }
 
 pub fn parse_search(body: &[u8]) -> Result<Vec<Repository>, String> {
     serde_json::from_slice::<SearchPage>(body)
         .map(|page| page.items)
-        .map_err(|err| format!("respuesta de GitHub inesperada: {err}"))
+        .map_err(|err| gekko_i18n::t!("error-unexpected-github-response", error = err.to_string()))
 }
 
 pub fn repository(owner: &str, repo: &str) -> Result<Repository, String> {

@@ -41,7 +41,7 @@ async fn run(mut cmd: Command, timeout: Duration, ctx: Option<&TaskContext>) -> 
         },
         None => wait.await,
     }
-    .map_err(|_| Error::Other("git tardó demasiado".into()))?
+    .map_err(|_| Error::Other(gekko_i18n::t!("github-git-timeout")))?
     .map_err(|err| Error::Other(format!("git: {err}")))?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())

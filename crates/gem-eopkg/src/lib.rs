@@ -54,7 +54,7 @@ async fn read(args: &[&str]) -> Result<String> {
         .await
         .map_err(|_| Error::Command {
             command: what.clone(),
-            message: "superó el tiempo máximo de espera".into(),
+            message: gekko_i18n::t!("eopkg-timeout"),
         })?
         .map_err(|err| Error::Command {
             command: what.clone(),
@@ -191,7 +191,7 @@ impl Gem for EopkgGem {
         } else {
             Err(Error::GemUnavailable(
                 GemId::Eopkg,
-                "eopkg no está instalado".into(),
+                gekko_i18n::t!("error-not-installed", tool = "eopkg"),
             ))
         }
     }
@@ -201,7 +201,7 @@ impl Gem for EopkgGem {
         if words.is_empty() {
             return Ok(SearchResult::default());
         }
-        ctx.substatus("eopkg: buscando");
+        ctx.substatus(gekko_i18n::t!("substatus-searching", gem = "eopkg"));
         let mut args = vec!["sr"];
         args.extend(&words);
         let (found, installed) = tokio::join!(read(&args), installed_index());
@@ -232,7 +232,7 @@ impl Gem for EopkgGem {
     }
 
     async fn installed(&self, ctx: &TaskContext) -> Result<Vec<Package>> {
-        ctx.substatus("eopkg: leyendo lo instalado");
+        ctx.substatus(gekko_i18n::t!("eopkg-reading-installed"));
         let index = installed_index().await?;
         let upgradable = upgradable().await.unwrap_or_default();
         let latest = repository_versions(&upgradable).await;
@@ -250,7 +250,7 @@ impl Gem for EopkgGem {
     }
 
     async fn updates(&self, ctx: &TaskContext) -> Result<Vec<PackageUpdate>> {
-        ctx.substatus("eopkg: buscando actualizaciones");
+        ctx.substatus(gekko_i18n::t!("eopkg-checking-updates"));
         if tokio::task::spawn_blocking(needs_sync)
             .await
             .unwrap_or(true)
@@ -258,7 +258,7 @@ impl Gem for EopkgGem {
             ctx.message(
                 MessageLevel::Warning,
                 "Solus",
-                "El índice de los repositorios está desfasado: la lista puede estar incompleta. Se sincroniza al actualizar.",
+                gekko_i18n::t!("eopkg-index-stale"),
             );
         }
         let names = upgradable().await?;
@@ -278,7 +278,7 @@ impl Gem for EopkgGem {
     }
 
     async fn install(&self, id: &PackageId, ctx: &TaskContext) -> Result<()> {
-        ctx.status(format!("Instalando {}", id.name));
+        ctx.status(gekko_i18n::t!("task-install", name = id.name.as_str()));
         let names = vec![id.name.clone()];
         // eopkg instala también las dependencias: se enseña cuál va en cada momento.
         helper::run_observed(Call::EopkgInstall { names: &names }, ctx, |ctx, line| {
@@ -292,11 +292,8 @@ impl Gem for EopkgGem {
     async fn uninstall(&self, id: &PackageId, ctx: &TaskContext) -> Result<()> {
         let answer = ctx
             .confirm(
-                "Desinstalar",
-                format!(
-                    "¿Seguro que quieres desinstalar {}? También se quitarán las dependencias que queden huérfanas.",
-                    id.name
-                ),
+                gekko_i18n::t!("confirm-uninstall-title"),
+                gekko_i18n::t!("eopkg-confirm-uninstall", name = id.name.as_str()),
                 Vec::new(),
                 false,
             )
@@ -304,7 +301,7 @@ impl Gem for EopkgGem {
         if !answer.accepted {
             return Err(Error::Cancelled);
         }
-        ctx.status(format!("Desinstalando {}", id.name));
+        ctx.status(gekko_i18n::t!("task-uninstall", name = id.name.as_str()));
         let names = vec![id.name.clone()];
         // `rmf` anuncia la lista (el paquete y sus huérfanas) antes de actuar: se enseña en cuanto está.
         let mut collector = parsers::TransactionTargetsCollector::removal();
@@ -313,7 +310,10 @@ impl Gem for EopkgGem {
             ctx,
             move |ctx, line| {
                 if collector.feed(line) {
-                    ctx.substatus(format!("Se quitan: {}", collector.targets.join(", ")));
+                    ctx.substatus(gekko_i18n::t!(
+                        "eopkg-removing-list",
+                        packages = collector.targets.join(", ")
+                    ));
                 }
             },
         )
@@ -329,7 +329,7 @@ impl Gem for EopkgGem {
             .await
             .unwrap_or(true)
         {
-            ctx.status("Sincronizando los repositorios de Solus");
+            ctx.status(gekko_i18n::t!("eopkg-syncing"));
             helper::run(Call::EopkgSync, ctx).await?;
             let _ = index::register_sync(&index::sync_stamp(), SystemTime::now());
         }
@@ -341,7 +341,11 @@ impl Gem for EopkgGem {
             .cloned()
             .collect();
         if names.is_empty() {
-            ctx.message(MessageLevel::Info, "Solus", "no hay nada que actualizar");
+            ctx.message(
+                MessageLevel::Info,
+                "Solus",
+                gekko_i18n::t!("nothing-to-update"),
+            );
             return Ok(());
         }
         names.sort();
@@ -353,14 +357,14 @@ impl Gem for EopkgGem {
                 locked: true,
                 detail: latest.get(name).cloned(),
                 description: (!known.contains(name) && !selected.contains(name.as_str()))
-                    .then(|| "apareció al sincronizar".to_string()),
+                    .then(|| gekko_i18n::t!("eopkg-appeared-on-sync")),
                 ..ConfirmOption::new(name.clone(), name.clone())
             })
             .collect();
         let answer = ctx
             .confirm(
-                "Actualizar paquetes de Solus",
-                "eopkg los actualiza en una sola transacción:",
+                gekko_i18n::t!("eopkg-confirm-upgrade-title"),
+                gekko_i18n::t!("eopkg-confirm-upgrade-body"),
                 options,
                 true,
             )
@@ -368,7 +372,10 @@ impl Gem for EopkgGem {
         if !answer.accepted {
             return Err(Error::Cancelled);
         }
-        ctx.status(format!("Actualizando {} paquetes", names.len()));
+        ctx.status(gekko_i18n::t!(
+            "status-upgrading-count",
+            count = names.len()
+        ));
         helper::run(Call::EopkgUpgrade { names: &names }, ctx).await
     }
 

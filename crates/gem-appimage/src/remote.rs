@@ -51,14 +51,20 @@ fn releases(owner: &str, repo: &str, tag: &str) -> Result<update::Release, Strin
     } else {
         serde_json::from_slice(&body).map(|r| vec![r])
     }
-    .map_err(|err| format!("respuesta de GitHub inesperada: {err}"))?;
-    update::pick_release(tag, releases)
-        .ok_or_else(|| format!("{owner}/{repo} no tiene un release «{tag}»"))
+    .map_err(|err| gekko_i18n::t!("error-unexpected-github-response", error = err.to_string()))?;
+    update::pick_release(tag, releases).ok_or_else(|| {
+        gekko_i18n::t!(
+            "appimage-release-missing",
+            repo = format!("{owner}/{repo}"),
+            tag = tag
+        )
+    })
 }
 
 fn zsync_sha1(zsync_url: &str) -> Result<update::ZsyncHeader, String> {
     let head = curl(zsync_url, Some(ZSYNC_HEADER_BYTES))?;
-    update::parse_zsync_header(&head).ok_or_else(|| format!("{zsync_url}: no es un .zsync válido"))
+    update::parse_zsync_header(&head)
+        .ok_or_else(|| gekko_i18n::t!("appimage-invalid-zsync", url = zsync_url))
 }
 
 /// Consulta lo publicado ahora mismo (sin caché).
@@ -78,9 +84,11 @@ pub fn fetch(info: &UpdateInfo) -> Result<Published, String> {
         } => {
             let release = releases(owner, repo, tag)?;
             let asset = update::zsync_asset(&release, pattern).ok_or_else(|| {
-                format!(
-                    "{owner}/{repo} {}: nada coincide con {pattern}",
-                    release.tag_name
+                gekko_i18n::t!(
+                    "appimage-nothing-matches",
+                    repo = format!("{owner}/{repo}"),
+                    tag = release.tag_name.as_str(),
+                    pattern = pattern
                 )
             })?;
             fetch_zsync(
@@ -96,13 +104,18 @@ pub fn fetch(info: &UpdateInfo) -> Result<Published, String> {
 fn fetch_asset(owner: &str, repo: &str, pattern: &str) -> Result<Published, String> {
     let release = releases(owner, repo, "latest")?;
     let asset = update::zsync_asset(&release, pattern).ok_or_else(|| {
-        format!(
-            "{owner}/{repo} {}: nada coincide con {pattern}",
-            release.tag_name
+        gekko_i18n::t!(
+            "appimage-nothing-matches",
+            repo = format!("{owner}/{repo}"),
+            tag = release.tag_name.as_str(),
+            pattern = pattern
         )
     })?;
     if !asset.browser_download_url.starts_with("https://") {
-        return Err(format!("{}: la descarga no es HTTPS", asset.name));
+        return Err(gekko_i18n::t!(
+            "appimage-not-https",
+            name = asset.name.as_str()
+        ));
     }
     let sha1 = match update::sibling_zsync(&release, &asset.name) {
         Some(zsync) => Some(zsync_sha1(&zsync.browser_download_url)?.sha1),
@@ -119,7 +132,7 @@ fn fetch_asset(owner: &str, repo: &str, pattern: &str) -> Result<Published, Stri
 fn fetch_zsync(zsync_url: &str, version: Option<String>) -> Result<Published, String> {
     let header = zsync_sha1(zsync_url)?;
     let download_url = update::resolve_download_url(zsync_url, &header)
-        .ok_or_else(|| format!("{zsync_url}: la descarga no es HTTPS"))?;
+        .ok_or_else(|| gekko_i18n::t!("appimage-not-https", name = zsync_url))?;
     let version = version
         .or_else(|| header.filename.clone())
         .unwrap_or_else(|| header.sha1[..10].to_owned());

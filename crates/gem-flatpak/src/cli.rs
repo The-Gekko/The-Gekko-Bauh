@@ -97,7 +97,12 @@ pub enum Op<'a> {
 
 /// Argumentos de `flatpak` para `op`. Todo lo que viene de fuera se valida y va después de `--`.
 pub fn args(op: &Op<'_>, scope: Scope) -> Result<Vec<String>> {
-    let invalid = |what: &str| Error::Other(format!("valor no válido para flatpak: {what:?}"));
+    let invalid = |what: &str| {
+        Error::Other(gekko_i18n::t!(
+            "flatpak-invalid-value",
+            value = format!("{what:?}")
+        ))
+    };
     let mut args: Vec<String> = match op {
         Op::Install { .. } => vec!["install".into()],
         Op::Uninstall { .. } => vec!["uninstall".into()],
@@ -124,7 +129,7 @@ pub fn args(op: &Op<'_>, scope: Scope) -> Result<Vec<String>> {
         }
         Op::Update { refs } => {
             if refs.is_empty() {
-                return Err(Error::Other("no hay nada que actualizar".into()));
+                return Err(Error::Other(gekko_i18n::t!("nothing-to-update")));
             }
             if let Some(bad) = refs.iter().find(|r| !valid_ref(r)) {
                 return Err(invalid(bad));
@@ -201,7 +206,11 @@ pub async fn run(op: Op<'_>, scope: Scope, ctx: &TaskContext) -> Result<()> {
     } else {
         Err(Error::Command {
             command: format!("flatpak {}", args[0]),
-            message: format!("terminó con {status}:\n{}", tail.join("\n")),
+            message: format!(
+                "{}:\n{}",
+                gekko_i18n::t!("command-exit-status", status = status.to_string()),
+                tail.join("\n")
+            ),
         })
     }
 }

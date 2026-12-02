@@ -38,7 +38,7 @@ impl GithubGem {
 }
 
 fn root() -> Result<PathBuf> {
-    repo::repos_dir().ok_or_else(|| Error::Other("no hay $HOME".into()))
+    repo::repos_dir().ok_or_else(|| Error::Other(gekko_i18n::t!("error-no-home")))
 }
 
 async fn blocking<T, F>(op: F) -> Result<T>
@@ -138,7 +138,7 @@ impl Gem for GithubGem {
         } else {
             Err(Error::GemUnavailable(
                 GemId::Github,
-                "git no está instalado".into(),
+                gekko_i18n::t!("error-not-installed", tool = "git"),
             ))
         }
     }
@@ -206,21 +206,29 @@ impl Gem for GithubGem {
     }
 
     async fn install(&self, id: &PackageId, ctx: &TaskContext) -> Result<()> {
-        let (owner, name) = repo::parse_github(&id.name)
-            .ok_or_else(|| Error::Other(format!("no es un repositorio de GitHub: {}", id.name)))?;
-        let target = repo::target(&root()?, &owner, &name)
-            .ok_or_else(|| Error::Other(format!("nombre no válido: {}", id.name)))?;
+        let (owner, name) = repo::parse_github(&id.name).ok_or_else(|| {
+            Error::Other(gekko_i18n::t!("github-not-a-repo", name = id.name.as_str()))
+        })?;
+        let target = repo::target(&root()?, &owner, &name).ok_or_else(|| {
+            Error::Other(gekko_i18n::t!(
+                "github-invalid-name",
+                name = id.name.as_str()
+            ))
+        })?;
         if target.exists() {
-            return Err(Error::Other(format!(
-                "{} ya existe; no se sobrescribe",
-                target.display()
+            return Err(Error::Other(gekko_i18n::t!(
+                "github-target-exists",
+                path = target.display().to_string()
             )));
         }
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|err| Error::Other(format!("{}: {err}", parent.display())))?;
         }
-        ctx.substatus(format!("Clonando {owner}/{name}"));
+        ctx.substatus(gekko_i18n::t!(
+            "github-cloning",
+            repo = format!("{owner}/{name}")
+        ));
         let result = git::clone(&repo::clone_url(&owner, &name), &target, ctx).await;
         if result.is_err() {
             // Un clon a medias (cancelado o sin red) no debe quedar como «instalado».
@@ -232,13 +240,13 @@ impl Gem for GithubGem {
     async fn uninstall(&self, id: &PackageId, ctx: &TaskContext) -> Result<()> {
         let clone = find(id)?;
         if git::is_dirty(&clone.path).await? {
-            return Err(Error::Other(format!(
-                "{} tiene cambios sin guardar; no se borra. Si de verdad quieres tirarlos, borra {} a mano.",
-                clone.key,
-                clone.path.display()
+            return Err(Error::Other(gekko_i18n::t!(
+                "github-dirty",
+                repo = clone.key.as_str(),
+                path = clone.path.display().to_string()
             )));
         }
-        ctx.substatus(format!("Quitando {}", clone.key));
+        ctx.substatus(gekko_i18n::t!("status-removing", name = clone.key.as_str()));
         std::fs::remove_dir_all(&clone.path)
             .map_err(|err| Error::Other(format!("{}: {err}", clone.path.display())))?;
         // Si era el último repo de ese dueño, su carpeta vacía tampoco sirve.
@@ -255,7 +263,10 @@ impl Gem for GithubGem {
         for (done, id) in ids.iter().enumerate() {
             ctx.check_cancelled()?;
             let clone = find(id)?;
-            ctx.status(format!("Actualizando {}", clone.key));
+            ctx.status(gekko_i18n::t!(
+                "status-upgrading-name",
+                name = clone.key.as_str()
+            ));
             ctx.progress(u8::try_from(done * 100 / total).ok());
             git::pull(&clone.path, ctx).await?;
         }

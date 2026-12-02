@@ -93,9 +93,7 @@ fn map_error(err: zbus::Error) -> Error {
 }
 
 fn helper_missing() -> Error {
-    Error::Unsupported(format!(
-        "el helper {BUS_NAME} no está instalado: hacen falta los archivos de data/dbus y data/polkit"
-    ))
+    Error::Unsupported(gekko_i18n::t!("helper-missing", bus = BUS_NAME))
 }
 
 /// Ejecuta `call` en el helper y espera a que pacman termine.
@@ -110,9 +108,9 @@ where
     F: FnMut(&TaskContext, &str) + Send + 'static,
 {
     ctx.check_cancelled()?;
-    let conn = Connection::system()
-        .await
-        .map_err(|err| Error::Other(format!("bus de sistema: {err}")))?;
+    let conn = Connection::system().await.map_err(|err| {
+        Error::Other(gekko_i18n::t!("helper-system-bus", error = err.to_string()))
+    })?;
     let proxy = TransactionsProxy::new(&conn).await.map_err(map_error)?;
 
     // Suscribirse antes de llamar: si no, se perderían las primeras líneas.
@@ -136,7 +134,7 @@ where
         }
     });
 
-    ctx.status("Esperando autorización");
+    ctx.status(gekko_i18n::t!("helper-waiting-authorization"));
     let result = match call {
         Call::Install {
             names,

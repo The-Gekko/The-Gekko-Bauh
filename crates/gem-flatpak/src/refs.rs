@@ -127,7 +127,12 @@ fn installations() -> Result<Vec<(Scope, Installation)>, String> {
     let mut out = Vec::new();
     match Installation::new_system(none) {
         Ok(inst) => out.push((Scope::System, inst)),
-        Err(err) => return Err(format!("instalación de sistema: {err}")),
+        Err(err) => {
+            return Err(gekko_i18n::t!(
+                "flatpak-system-installation",
+                error = err.to_string()
+            ));
+        }
     }
     // La de usuario no existe hasta que se usa por primera vez: no es un error.
     if let Ok(inst) = Installation::new_user(none) {

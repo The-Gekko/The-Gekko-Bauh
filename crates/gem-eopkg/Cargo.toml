@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 gekko-core.workspace = true
+gekko-i18n.workspace = true
 gekko-helper.workspace = true
 async-trait.workspace = true
 tokio = { workspace = true, features = ["process"] }
