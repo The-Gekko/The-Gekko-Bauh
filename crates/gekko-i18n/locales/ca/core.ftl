@@ -240,3 +240,29 @@ appimage-copying = Copiant { $file }
 appimage-extracting = Llegint el llançador i la icona de { $name }
 appimage-no-launcher = { $file } no porta .desktop: s'ha creat un llançador bàsic
 appimage-imported = { $name } importada
+
+## GitHub: build
+
+github-build-title = Vols compilar { $repo }?
+github-build-body =
+    { $repo } ja està clonat. També es pot compilar i instal·lar amb { $method }:
+
+    { $command }
+
+    Compilar executa codi del repositori al teu ordinador (com el teu usuari, mai com a root). Fes-ho només si confies en { $repo }.
+github-option-clone-only = Només clonar (sense compilar)
+github-option-build = Compila i instal·la amb { $method }
+github-tool-missing = { $repo } es pot compilar amb { $method }, però { $tool } no està instal·lat: només s'ha clonat.
+github-no-build-method = { $repo } no té cap mètode de compilació compatible (PKGBUILD, pipx o cargo): només s'ha clonat.
+github-building = Compilant { $repo } amb { $method }
+github-installing-deps = Instal·lant les dependències de compilació de { $repo }
+github-installing-build = Instal·lant el que ha compilat { $repo }
+github-no-package-built = makepkg no ha generat cap paquet per a { $path }
+github-build-timeout = la compilació ha trigat massa
+github-uninstall-built-body = A més del clon, es desinstal·la el que es va instal·lar en compilar { $repo } amb { $method }: { $artifacts }
+github-uninstalling-artifacts = Desinstal·lant { $artifacts }
+github-rebuild-title = Vols recompilar { $repo }?
+github-rebuild-body =
+    { $repo } es va compilar amb { $method }. Vols recompilar-lo i reinstal·lar-lo amb els canvis nous?
+
+    { $command }

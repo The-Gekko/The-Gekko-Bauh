@@ -240,3 +240,29 @@ appimage-copying = Copiando { $file }
 appimage-extracting = Lendo o lançador e o ícone de { $name }
 appimage-no-launcher = { $file } não traz .desktop: foi criado um lançador básico
 appimage-imported = { $name } importada
+
+## GitHub: build
+
+github-build-title = Compilar { $repo }?
+github-build-body =
+    { $repo } foi clonado. Também pode ser compilado e instalado com { $method }:
+
+    { $command }
+
+    Compilar executa código do repositório no seu computador (como seu usuário, nunca como root). Faça isso só se confiar em { $repo }.
+github-option-clone-only = Só clonar (sem compilar)
+github-option-build = Compilar e instalar com { $method }
+github-tool-missing = { $repo } pode ser compilado com { $method }, mas { $tool } não está instalado: foi só clonado.
+github-no-build-method = { $repo } não tem um método de compilação compatível (PKGBUILD, pipx ou cargo): foi só clonado.
+github-building = Compilando { $repo } com { $method }
+github-installing-deps = Instalando as dependências de compilação de { $repo }
+github-installing-build = Instalando o que { $repo } compilou
+github-no-package-built = o makepkg não gerou nenhum pacote para { $path }
+github-build-timeout = a compilação demorou demais
+github-uninstall-built-body = Além do clone, isto desinstala o que foi instalado ao compilar { $repo } com { $method }: { $artifacts }
+github-uninstalling-artifacts = Desinstalando { $artifacts }
+github-rebuild-title = Recompilar { $repo }?
+github-rebuild-body =
+    { $repo } foi compilado com { $method }. Recompilá-lo e reinstalá-lo com as mudanças novas?
+
+    { $command }

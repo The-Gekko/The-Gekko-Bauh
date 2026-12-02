@@ -240,3 +240,29 @@ appimage-copying = { $file } wird kopiert
 appimage-extracting = Starter und Symbol von { $name } werden gelesen
 appimage-no-launcher = { $file } enthält keine .desktop-Datei: es wurde ein einfacher Starter erstellt
 appimage-imported = { $name } importiert
+
+## GitHub: build
+
+github-build-title = { $repo } bauen?
+github-build-body =
+    { $repo } wurde geklont. Es kann auch mit { $method } gebaut und installiert werden:
+
+    { $command }
+
+    Beim Bauen wird Code aus dem Repository auf deinem Computer ausgeführt (als dein Benutzer, nie als root). Tu es nur, wenn du { $repo } vertraust.
+github-option-clone-only = Nur klonen (nicht bauen)
+github-option-build = Mit { $method } bauen und installieren
+github-tool-missing = { $repo } kann mit { $method } gebaut werden, aber { $tool } ist nicht installiert: es wurde nur geklont.
+github-no-build-method = { $repo } hat keine unterstützte Bauweise (PKGBUILD, pipx oder cargo): es wurde nur geklont.
+github-building = { $repo } wird mit { $method } gebaut
+github-installing-deps = Bauabhängigkeiten von { $repo } werden installiert
+github-installing-build = Was { $repo } gebaut hat, wird installiert
+github-no-package-built = makepkg hat für { $path } kein Paket erzeugt
+github-build-timeout = das Bauen hat zu lange gedauert
+github-uninstall-built-body = Neben dem Klon wird deinstalliert, was beim Bauen von { $repo } mit { $method } installiert wurde: { $artifacts }
+github-uninstalling-artifacts = { $artifacts } wird deinstalliert
+github-rebuild-title = { $repo } neu bauen?
+github-rebuild-body =
+    { $repo } wurde mit { $method } gebaut. Mit den neuen Änderungen neu bauen und installieren?
+
+    { $command }

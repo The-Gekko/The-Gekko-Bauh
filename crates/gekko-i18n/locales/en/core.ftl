@@ -238,3 +238,29 @@ appimage-copying = Copying { $file }
 appimage-extracting = Reading the launcher and icon of { $name }
 appimage-no-launcher = { $file } has no .desktop: a basic launcher was created
 appimage-imported = { $name } imported
+
+## GitHub: build
+
+github-build-title = Build { $repo }?
+github-build-body =
+    { $repo } was cloned. It can also be built and installed with { $method }:
+
+    { $command }
+
+    Building runs code from the repository on your computer (as your user, never as root). Only do it if you trust { $repo }.
+github-option-clone-only = Only clone (do not build)
+github-option-build = Build and install with { $method }
+github-tool-missing = { $repo } can be built with { $method }, but { $tool } is not installed: it was only cloned.
+github-no-build-method = { $repo } has no supported build method (PKGBUILD, pipx or cargo): it was only cloned.
+github-building = Building { $repo } with { $method }
+github-installing-deps = Installing the build dependencies of { $repo }
+github-installing-build = Installing what { $repo } built
+github-no-package-built = makepkg did not produce any package for { $path }
+github-build-timeout = the build took too long
+github-uninstall-built-body = Besides the clone, this uninstalls what was installed when building { $repo } with { $method }: { $artifacts }
+github-uninstalling-artifacts = Uninstalling { $artifacts }
+github-rebuild-title = Rebuild { $repo }?
+github-rebuild-body =
+    { $repo } was built with { $method }. Rebuild and reinstall it with the new changes?
+
+    { $command }

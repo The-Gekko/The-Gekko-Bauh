@@ -780,6 +780,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "gekko-core",
+ "gekko-helper",
  "gekko-i18n",
  "serde",
  "serde_json",

@@ -10,10 +10,12 @@
 //!   la API sin token da 60 consultas por hora, y buscar en cada tecla las gastaría en un minuto.
 
 mod api;
+mod build;
+mod compile;
 mod git;
 mod repo;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -126,6 +128,89 @@ fn wanted(text: &str) -> Wanted {
     }
 }
 
+const OPTION_CLONE_ONLY: &str = "clone-only";
+const OPTION_BUILD: &str = "build";
+
+/// Después de clonar: si el repo se sabe compilar, lo ofrece (por defecto, solo clonar).
+async fn offer_build(key: &str, dir: &Path, ctx: &TaskContext) -> Result<()> {
+    let Some(method) = build::detect(dir) else {
+        ctx.log(gekko_i18n::t!("github-no-build-method", repo = key));
+        return Ok(());
+    };
+    if build::find_tool(method.tool()).is_none() {
+        ctx.message(
+            gekko_core::MessageLevel::Info,
+            "GitHub",
+            gekko_i18n::t!(
+                "github-tool-missing",
+                repo = key,
+                method = method.as_str(),
+                tool = method.tool()
+            ),
+        );
+        return Ok(());
+    }
+    let options = vec![
+        gekko_core::ConfirmOption {
+            selected: true,
+            ..gekko_core::ConfirmOption::new(
+                OPTION_CLONE_ONLY,
+                gekko_i18n::t!("github-option-clone-only"),
+            )
+        },
+        gekko_core::ConfirmOption {
+            selected: false,
+            description: Some(method.command_line().to_owned()),
+            ..gekko_core::ConfirmOption::new(
+                OPTION_BUILD,
+                gekko_i18n::t!("github-option-build", method = method.as_str()),
+            )
+        },
+    ];
+    let answer = ctx
+        .confirm(
+            gekko_i18n::t!("github-build-title", repo = key),
+            gekko_i18n::t!(
+                "github-build-body",
+                repo = key,
+                method = method.as_str(),
+                command = method.command_line()
+            ),
+            options,
+            false,
+        )
+        .await?;
+    if !answer.accepted || !answer.selected.iter().any(|o| o == OPTION_BUILD) {
+        return Ok(());
+    }
+    build_and_record(key, dir, method, ctx).await
+}
+
+async fn build_and_record(
+    key: &str,
+    dir: &Path,
+    method: build::Method,
+    ctx: &TaskContext,
+) -> Result<()> {
+    let artifacts = compile::build_and_install(method, dir, key, ctx).await?;
+    let entry = build::Entry {
+        build_method: Some(method.as_str().to_owned()),
+        artifacts,
+        clone_path: Some(dir.to_string_lossy().into_owned()),
+        repo_url: repo::origin_url(dir),
+    };
+    let path = build::registry_path();
+    build::set_entry(&path, key, Some(entry))
+        .map_err(|err| Error::Other(format!("{}: {err}", path.display())))
+}
+
+/// Lo que se compiló de este clon, si se compiló.
+fn built_entry(key: &str) -> Option<build::Entry> {
+    build::read_registry(&build::registry_path())
+        .remove(key)
+        .filter(|e| e.method().is_some())
+}
+
 #[async_trait]
 impl Gem for GithubGem {
     fn id(&self) -> GemId {
@@ -233,8 +318,10 @@ impl Gem for GithubGem {
         if result.is_err() {
             // Un clon a medias (cancelado o sin red) no debe quedar como «instalado».
             let _ = std::fs::remove_dir_all(&target);
+            return result;
         }
-        result
+        // Si no se compila (o la compilación falla), el clon se queda: ya está instalado como clon.
+        offer_build(&format!("{owner}/{name}"), &target, ctx).await
     }
 
     async fn uninstall(&self, id: &PackageId, ctx: &TaskContext) -> Result<()> {
@@ -246,7 +333,30 @@ impl Gem for GithubGem {
                 path = clone.path.display().to_string()
             )));
         }
+        if let Some(entry) = built_entry(&clone.key)
+            && let Some(method) = entry.method()
+            && !entry.artifacts.is_empty()
+        {
+            let answer = ctx
+                .confirm(
+                    gekko_i18n::t!("confirm-uninstall-title"),
+                    gekko_i18n::t!(
+                        "github-uninstall-built-body",
+                        repo = clone.key.as_str(),
+                        method = method.as_str(),
+                        artifacts = entry.artifacts.join(", ")
+                    ),
+                    Vec::new(),
+                    false,
+                )
+                .await?;
+            if !answer.accepted {
+                return Err(Error::Cancelled);
+            }
+            compile::uninstall_artifacts(method, &entry.artifacts, ctx).await?;
+        }
         ctx.substatus(gekko_i18n::t!("status-removing", name = clone.key.as_str()));
+        let _ = build::set_entry(&build::registry_path(), &clone.key, None);
         std::fs::remove_dir_all(&clone.path)
             .map_err(|err| Error::Other(format!("{}: {err}", clone.path.display())))?;
         // Si era el último repo de ese dueño, su carpeta vacía tampoco sirve.
@@ -269,6 +379,24 @@ impl Gem for GithubGem {
             ));
             ctx.progress(u8::try_from(done * 100 / total).ok());
             git::pull(&clone.path, ctx).await?;
+            if let Some(method) = built_entry(&clone.key).and_then(|e| e.method()) {
+                let answer = ctx
+                    .confirm(
+                        gekko_i18n::t!("github-rebuild-title", repo = clone.key.as_str()),
+                        gekko_i18n::t!(
+                            "github-rebuild-body",
+                            repo = clone.key.as_str(),
+                            method = method.as_str(),
+                            command = method.command_line()
+                        ),
+                        Vec::new(),
+                        false,
+                    )
+                    .await?;
+                if answer.accepted {
+                    build_and_record(&clone.key, &clone.path, method, ctx).await?;
+                }
+            }
         }
         ctx.progress(Some(100));
         Ok(())
@@ -287,6 +415,12 @@ impl Gem for GithubGem {
                 fields.push(field("info.last_commit", last.replace('\t', " · ")));
             }
             fields.push(field("info.file", clone.path.to_string_lossy()));
+            if let Some(entry) = built_entry(&clone.key)
+                && let Some(method) = entry.method()
+            {
+                fields.push(field("info.build_method", method.as_str()));
+                fields.push(field("info.artifacts", entry.artifacts.join(", ")));
+            }
             return Ok(PackageInfo {
                 homepage: repo::origin_url(&clone.path),
                 fields,
