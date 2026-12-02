@@ -162,13 +162,32 @@ fn size(bytes: i64) -> u64 {
     u64::try_from(bytes).unwrap_or(0)
 }
 
-/// Los `.desktop` del paquete, como rutas relativas a `/` (`usr/share/applications/x.desktop`).
-fn desktop_entries(pkg: &alpm::Package) -> impl Iterator<Item = &[u8]> {
-    pkg.files()
-        .files()
-        .iter()
-        .map(|file| file.name())
-        .filter(|name| name.starts_with(b"usr/share/applications/") && name.ends_with(b".desktop"))
+/// Los `.desktop` de una lista de archivos de la base local (`%FILES%` + una ruta por línea),
+/// como rutas relativas a `/` (`usr/share/applications/x.desktop`).
+pub fn desktop_entries_in(files: impl std::io::BufRead) -> Vec<String> {
+    files
+        .lines()
+        .map_while(Result::ok)
+        .filter(|line| {
+            line.starts_with("usr/share/applications/")
+                && line.ends_with(".desktop")
+                && !line["usr/share/applications/".len()..].contains('/')
+        })
+        .collect()
+}
+
+/// Los `.desktop` del paquete, leyendo su `files` de la base local línea por línea.
+///
+/// No se usa `pkg.files()`: libalpm carga y se queda con la lista de archivos de cada paquete, y
+/// para todos los instalados eran ~280 mil rutas y ~90 MB que glibc no devuelve al sistema.
+fn desktop_entries(local_dir: &std::path::Path, pkg: &alpm::Package) -> Vec<String> {
+    let path = local_dir
+        .join(format!("{}-{}", pkg.name(), pkg.version()))
+        .join("files");
+    match std::fs::File::open(path) {
+        Ok(file) => desktop_entries_in(std::io::BufReader::new(file)),
+        Err(_) => Vec::new(),
+    }
 }
 
 /// `Icon=` de la sección `[Desktop Entry]` (las acciones y traducciones no cuentan).
@@ -188,15 +207,20 @@ pub fn desktop_icon(text: &str) -> Option<String> {
     None
 }
 
-/// Icono del primer `.desktop` del paquete que tenga uno.
-fn package_icon(pkg: &alpm::Package) -> Option<String> {
-    desktop_entries(pkg).find_map(|name| {
-        let path = std::path::Path::new("/").join(std::str::from_utf8(name).ok()?);
+/// Icono del primer `.desktop` que tenga uno.
+fn package_icon(entries: &[String]) -> Option<String> {
+    entries.iter().find_map(|name| {
+        let path = std::path::Path::new("/").join(name);
         desktop_icon(&std::fs::read_to_string(path).ok()?)
     })
 }
 
-fn local_pkg(pkg: &alpm::Package, in_repo: Option<&alpm::Package>) -> LocalPkg {
+fn local_pkg(
+    local_dir: &std::path::Path,
+    pkg: &alpm::Package,
+    in_repo: Option<&alpm::Package>,
+) -> LocalPkg {
+    let entries = desktop_entries(local_dir, pkg);
     LocalPkg {
         name: pkg.name().to_string(),
         version: pkg.version().to_string(),
@@ -206,13 +230,14 @@ fn local_pkg(pkg: &alpm::Package, in_repo: Option<&alpm::Package>) -> LocalPkg {
         installed_size: size(pkg.isize()),
         repo: in_repo.and_then(|p| p.db()).map(|db| db.name().to_string()),
         repo_version: in_repo.map(|p| p.version().to_string()),
-        has_desktop_entry: desktop_entries(pkg).next().is_some(),
-        icon: package_icon(pkg),
+        has_desktop_entry: !entries.is_empty(),
+        icon: package_icon(&entries),
     }
 }
 
 /// Todos los paquetes instalados, cruzados con los repos de sync del handle.
 pub fn local_packages(handle: &Alpm) -> Vec<LocalPkg> {
+    let local_dir = std::path::Path::new(handle.dbpath()).join("local");
     let syncdbs = handle.syncdbs();
     handle
         .localdb()
@@ -220,7 +245,7 @@ pub fn local_packages(handle: &Alpm) -> Vec<LocalPkg> {
         .iter()
         .map(|pkg| {
             let in_repo = syncdbs.iter().find_map(|db| db.pkg(pkg.name()).ok());
-            local_pkg(pkg, in_repo)
+            local_pkg(&local_dir, pkg, in_repo)
         })
         .collect()
 }
@@ -239,7 +264,8 @@ pub fn local_versions(handle: &Alpm) -> HashMap<String, String> {
 pub fn local_package(handle: &Alpm, name: &str) -> Option<LocalPkg> {
     let pkg = handle.localdb().pkg(name).ok()?;
     let in_repo = handle.syncdbs().iter().find_map(|db| db.pkg(name).ok());
-    Some(local_pkg(pkg, in_repo))
+    let local_dir = std::path::Path::new(handle.dbpath()).join("local");
+    Some(local_pkg(&local_dir, pkg, in_repo))
 }
 
 fn repo_pkg(handle: &Alpm, repo: &str, pkg: &alpm::Package) -> RepoPkg {
@@ -311,7 +337,16 @@ mod sync_lock_tests {
 
 #[cfg(test)]
 mod desktop_tests {
-    use super::desktop_icon;
+    use super::{desktop_entries_in, desktop_icon};
+
+    #[test]
+    fn desktop_entries_from_the_local_files_list() {
+        let files = "%FILES%\nusr/\nusr/bin/firefox\nusr/share/applications/\nusr/share/applications/firefox.desktop\nusr/share/applications/sub/otro.desktop\nusr/share/doc/x.desktop\n\n%BACKUP%\n";
+        assert_eq!(
+            desktop_entries_in(files.as_bytes()),
+            ["usr/share/applications/firefox.desktop"]
+        );
+    }
 
     #[test]
     fn icon_from_the_desktop_entry_section_only() {

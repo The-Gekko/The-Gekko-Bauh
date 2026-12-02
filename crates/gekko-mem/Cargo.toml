@@ -1,0 +1,20 @@
+[package]
+name = "gekko-mem"
+description = "Devolver al sistema la memoria que glibc ya liberó (la única excepción a unsafe_code = forbid)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+libc = "0.2"
+
+# A propósito NO hereda los lints del workspace (`unsafe_code = forbid` no se puede relajar en una
+# función). Aquí es `deny`, y la única función que lo necesita lo permite de forma explícita.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"

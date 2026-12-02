@@ -120,6 +120,9 @@ impl Backend {
             task,
             success: result.is_ok(),
         });
+        // libalpm y libflatpak liberan lo que cargaron, pero glibc no lo devuelve solo (~100 MB con
+        // datos reales). Se hace aparte para no frenar a quien espera el resultado.
+        tokio::task::spawn_blocking(gekko_mem::release_freed_memory);
         result
     }
 
