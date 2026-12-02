@@ -1180,7 +1180,10 @@ mod tests {
 
         assert!(!is_aur_package(&repo_pfetch));
         assert!(is_aur_package(&aur_pfetch));
-        assert_eq!(origin_badge_text(&repo_pfetch.id), "repo: chaotic-aur");
+        assert_eq!(
+            origin_badge_text(&repo_pfetch.id),
+            t!("origin-repo", repo = "chaotic-aur")
+        );
         assert_eq!(origin_badge_text(&aur_pfetch.id), "AUR");
 
         let mut state = UiState::new(ThemeMode::Matugen, "test".into());

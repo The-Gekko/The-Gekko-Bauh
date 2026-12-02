@@ -273,7 +273,7 @@ async fn verify_mock_flows() -> gekko_core::Result<()> {
     assert!(is_pkgbuild_review(&pkgbuild_req));
     assert_eq!(
         origin_badge_text(&PackageId::new(GemId::Arch, "chaotic-aur", "pfetch")),
-        "repo: chaotic-aur"
+        t!("origin-repo", repo = "chaotic-aur")
     );
     assert_eq!(
         origin_badge_text(&PackageId::new(GemId::Arch, "aur", "pfetch")),
