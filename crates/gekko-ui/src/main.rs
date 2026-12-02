@@ -13,7 +13,7 @@ use gekko_core::{
     PackageId, PackageKind, Query, RequestId, TaskId,
 };
 use gekko_i18n::t;
-use gtk4::prelude::GtkWindowExt;
+use gtk4::prelude::{ButtonExt, CheckButtonExt, GtkWindowExt};
 use relm4::RelmApp;
 use state::{
     ConfirmOptionKind, UiState, build_confirm_response, classify_confirm_option, gems_to_config,
@@ -338,8 +338,56 @@ async fn verify_mock_flows() -> gekko_core::Result<()> {
     assert_eq!(translate_info_key("info.stars"), t!("info-stars"));
     assert_eq!(translate_info_key("info.archived"), t!("info-archived"));
     assert_eq!(
+        translate_info_key("info.build_method"),
+        t!("info-build-method")
+    );
+    assert_eq!(translate_info_key("info.artifacts"), t!("info-artifacts"));
+    assert_eq!(
         translate_info_key_for_gem(GemId::Github, "info.file"),
         t!("info-file-github")
+    );
+
+    // Verificar diálogo GTK4 real de compilación de GitHub: radio (multiple = false),
+    // comando literal en description y banner de advertencia del cuerpo.
+    let gh_build_req = ConfirmRequest {
+        id: RequestId(100),
+        task: TaskId(100),
+        title: "¿Compilar yo/hola?".into(),
+        body: "yo/hola ya está clonado. También se puede compilar e instalar con Cargo (Rust):\n\ncargo install --path . --locked --force\n\nCompilar ejecuta código del repositorio en tu equipo (como tu usuario, nunca como root). Hazlo solo si confías en yo/hola.".into(),
+        options: vec![
+            ConfirmOption {
+                selected: true,
+                ..ConfirmOption::new("clone-only", "Solo clonar (sin compilar)")
+            },
+            ConfirmOption {
+                selected: false,
+                description: Some("cargo install --path . --locked --force".into()),
+                ..ConfirmOption::new("build", "Compilar e instalar con Cargo (Rust)")
+            },
+        ],
+        multiple: false,
+        accept_label: None,
+        cancel_label: None,
+    };
+    let built_confirm = confirm::build_confirm_window(None, gh_build_req, backend.clone());
+    assert!(built_confirm.has_warning_banner);
+    assert_eq!(built_confirm.checks.len(), 2);
+    assert_eq!(built_confirm.checks[0].0, "clone-only");
+    assert_eq!(built_confirm.checks[1].0, "build");
+    assert!(built_confirm.checks[0].1.is_active());
+    assert!(!built_confirm.checks[1].1.is_active());
+    let expected_accept = t!("confirm-accept");
+    assert_eq!(
+        built_confirm.accept_btn.label().as_deref(),
+        Some(expected_accept.as_str())
+    );
+    built_confirm.checks[1].1.set_active(true);
+    assert!(!built_confirm.checks[0].1.is_active());
+    assert!(built_confirm.checks[1].1.is_active());
+    let expected_build = t!("confirm-build");
+    assert_eq!(
+        built_confirm.accept_btn.label().as_deref(),
+        Some(expected_build.as_str())
     );
     assert_eq!(
         search_placeholder_text(false, None),

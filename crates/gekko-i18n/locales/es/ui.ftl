@@ -27,6 +27,8 @@ info-branch = Rama
 info-last-commit = Último commit
 info-stars = Estrellas
 info-archived = Archivado
+info-build-method = Método de compilación
+info-artifacts = Instalado como
 
 ## Temas
 

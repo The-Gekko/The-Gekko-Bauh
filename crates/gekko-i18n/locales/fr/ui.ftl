@@ -27,6 +27,8 @@ info-branch = Branche
 info-last-commit = Dernier commit
 info-stars = Étoiles
 info-archived = Archivé
+info-build-method = Méthode de compilation
+info-artifacts = Installé sous
 
 ## Thèmes
 

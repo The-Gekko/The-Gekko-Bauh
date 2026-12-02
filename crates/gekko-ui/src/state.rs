@@ -49,8 +49,17 @@ pub enum ConfirmOptionKind {
     Standard,
     RepoDep,
     AurBuild,
+    RepoBuild,
     Remove,
     IgnoreUpdates,
+}
+
+/// Partes del cuerpo de una confirmación de compilación de repositorio (`github-build-body`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoBuildBodyParts {
+    pub intro: Option<String>,
+    pub command: Option<String>,
+    pub warning: String,
 }
 
 /// Estado completo de la pantalla principal de `gekko-bauh`.
@@ -340,8 +349,8 @@ fn is_unsupported_notice_body(body: &str) -> bool {
         || body.contains("IgnorePkg de /etc/pacman.conf")
 }
 
-/// Clasifica una `ConfirmOption` según las convenciones de `gem-arch` y el mock:
-/// `remove:<nombre>`, `repo:<nombre>`, `aur:<base>`, `ignore` o estándar.
+/// Clasifica una `ConfirmOption` según las convenciones de `gem-arch`, `gem-github` y el mock:
+/// `remove:<nombre>`, `repo:<nombre>`, `aur:<base>`, `build`, `ignore` o estándar.
 pub fn classify_confirm_option(opt: &ConfirmOption) -> ConfirmOptionKind {
     if opt.id.starts_with("remove:")
         || opt.detail.as_deref().is_some_and(|d| {
@@ -351,6 +360,8 @@ pub fn classify_confirm_option(opt: &ConfirmOption) -> ConfirmOptionKind {
         ConfirmOptionKind::Remove
     } else if opt.id == "ignore" {
         ConfirmOptionKind::IgnoreUpdates
+    } else if opt.id == "build" {
+        ConfirmOptionKind::RepoBuild
     } else if opt.id.starts_with("aur:") {
         ConfirmOptionKind::AurBuild
     } else if opt.id.starts_with("repo:") {
@@ -360,13 +371,50 @@ pub fn classify_confirm_option(opt: &ConfirmOption) -> ConfirmOptionKind {
     }
 }
 
+/// Detecta la confirmación de compilación de repositorio (`multiple == false` con opciones `clone-only` y `build`).
+pub fn is_repo_build_confirm(req: &ConfirmRequest) -> bool {
+    !req.multiple
+        && req.options.iter().any(|o| o.id == "clone-only")
+        && req.options.iter().any(|o| o.id == "build")
+}
+
+/// Separa el cuerpo de `github-build-body` en introducción, comando y aviso de seguridad final
+/// (en los 7 idiomas viene separado por `\n\n`, siendo el último párrafo la advertencia de que ejecuta código del repo).
+pub fn split_repo_build_body(body: &str) -> RepoBuildBodyParts {
+    let blocks: Vec<&str> = body
+        .split("\n\n")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    match blocks.as_slice() {
+        [] => RepoBuildBodyParts {
+            intro: None,
+            command: None,
+            warning: String::new(),
+        },
+        [only] => RepoBuildBodyParts {
+            intro: None,
+            command: None,
+            warning: (*only).to_owned(),
+        },
+        [intro, warning] => RepoBuildBodyParts {
+            intro: Some((*intro).to_owned()),
+            command: None,
+            warning: (*warning).to_owned(),
+        },
+        [intro, middle @ .., warning] => RepoBuildBodyParts {
+            intro: Some((*intro).to_owned()),
+            command: Some(middle.join("\n\n")),
+            warning: (*warning).to_owned(),
+        },
+    }
+}
+
 /// Indica si un `ConfirmRequest` sin opciones debe abrirse como visor de código / PKGBUILD
 /// con scroll y fuente monoespaciada.
 pub fn is_pkgbuild_review(req: &ConfirmRequest) -> bool {
     req.options.is_empty()
-        && (req.title.to_ascii_lowercase().contains("pkgbuild")
-            || req.body.lines().count() > 6
-            || req.body.len() > 240)
+        && (req.title.to_ascii_lowercase().contains("pkgbuild") || req.body.lines().count() > 8)
 }
 
 /// Construye la `ConfirmResponse` garantizando que las opciones bloqueadas (`locked`)
@@ -1444,5 +1492,105 @@ mod tests {
             en.format("search-placeholder-all", None)
                 .contains("owner/repo or gh:text")
         );
+    }
+
+    #[test]
+    fn github_build_confirm_radio_and_info_fields() {
+        use gekko_core::RequestId;
+
+        assert_eq!(
+            translate_info_key("info.build_method"),
+            t!("info-build-method")
+        );
+        assert_eq!(translate_info_key("info.artifacts"), t!("info-artifacts"));
+
+        let es = gekko_i18n::Localizer::new("es");
+        let en = gekko_i18n::Localizer::new("en");
+        assert_eq!(
+            es.format("info-build-method", None),
+            "Método de compilación"
+        );
+        assert_eq!(en.format("info-build-method", None), "Build method");
+        assert_eq!(es.format("info-artifacts", None), "Instalado como");
+        assert_eq!(en.format("info-artifacts", None), "Installed as");
+
+        let clone_opt = ConfirmOption {
+            selected: true,
+            ..ConfirmOption::new("clone-only", "Solo clonar (sin compilar)")
+        };
+        let build_opt = ConfirmOption {
+            selected: false,
+            description: Some("cargo install --path . --locked --force".into()),
+            ..ConfirmOption::new("build", "Compilar e instalar con Cargo (Rust)")
+        };
+        assert_eq!(
+            classify_confirm_option(&clone_opt),
+            ConfirmOptionKind::Standard
+        );
+        assert_eq!(
+            classify_confirm_option(&build_opt),
+            ConfirmOptionKind::RepoBuild
+        );
+
+        let body = "yo/hola ya está clonado. También se puede compilar e instalar con Cargo (Rust):\n\ncargo install --path . --locked --force\n\nCompilar ejecuta código del repositorio en tu equipo (como tu usuario, nunca como root). Hazlo solo si confías en yo/hola.";
+        let parts = split_repo_build_body(body);
+        assert_eq!(
+            parts.intro.as_deref(),
+            Some("yo/hola ya está clonado. También se puede compilar e instalar con Cargo (Rust):")
+        );
+        assert_eq!(
+            parts.command.as_deref(),
+            Some("cargo install --path . --locked --force")
+        );
+        assert!(parts.warning.contains("ejecuta código del repositorio"));
+
+        let two_parts = split_repo_build_body("Intro\n\nAviso de seguridad");
+        assert_eq!(two_parts.intro.as_deref(), Some("Intro"));
+        assert_eq!(two_parts.command, None);
+        assert_eq!(two_parts.warning, "Aviso de seguridad");
+
+        let one_part = split_repo_build_body("Solo aviso");
+        assert_eq!(one_part.intro, None);
+        assert_eq!(one_part.command, None);
+        assert_eq!(one_part.warning, "Solo aviso");
+
+        let req = ConfirmRequest {
+            id: RequestId(21),
+            task: TaskId(3),
+            title: "¿Compilar yo/hola?".into(),
+            body: body.into(),
+            options: vec![clone_opt, build_opt],
+            multiple: false,
+            accept_label: None,
+            cancel_label: None,
+        };
+        assert!(is_repo_build_confirm(&req));
+        assert!(!is_pkgbuild_review(&req));
+
+        let default_resp = build_confirm_response(&req, true, &["clone-only".into()]);
+        assert!(default_resp.accepted);
+        assert_eq!(default_resp.selected, vec!["clone-only"]);
+
+        let build_resp = build_confirm_response(&req, true, &["build".into()]);
+        assert!(build_resp.accepted);
+        assert_eq!(build_resp.selected, vec!["build"]);
+
+        let cancelled = build_confirm_response(&req, false, &["build".into()]);
+        assert!(!cancelled.accepted);
+        assert!(cancelled.selected.is_empty());
+
+        // Una confirmación larga de 3 líneas (p. ej. recompilar tras git pull) no debe tratarse como PKGBUILD
+        let rebuild_req = ConfirmRequest {
+            id: RequestId(22),
+            task: TaskId(4),
+            title: "¿Recompilar organizacion-ejemplo/proyecto-con-nombre-bastante-largo?".into(),
+            body: "organizacion-ejemplo/proyecto-con-nombre-bastante-largo se compiló con PKGBUILD. ¿Recompilarlo y reinstalarlo con los cambios nuevos y dependencias actualizadas en este equipo?\n\nmakepkg -f -c --noconfirm --nocheck && pacman -U <*.pkg.tar.zst>".into(),
+            options: Vec::new(),
+            multiple: false,
+            accept_label: None,
+            cancel_label: None,
+        };
+        assert!(rebuild_req.body.len() > 240);
+        assert!(!is_pkgbuild_review(&rebuild_req));
     }
 }

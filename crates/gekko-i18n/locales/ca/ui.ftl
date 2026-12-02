@@ -27,6 +27,8 @@ info-branch = Branca
 info-last-commit = Últim commit
 info-stars = Estrelles
 info-archived = Arxivat
+info-build-method = Mètode de compilació
+info-artifacts = Instal·lat com a
 
 ## Temes
 

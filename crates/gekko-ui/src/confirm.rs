@@ -1,11 +1,12 @@
 //! Diálogo modal genérico en GTK4 para responder a `Event::Confirm(ConfirmRequest)`.
 //!
 //! Soporta confirmaciones simples, listas con casillas o radio buttons (distinguiendo
-//! `repo:<nombre>`, `aur:<base>` y `remove:<nombre>`), y revisión de código / `PKGBUILD`
-//! con scroll y tipografía monoespaciada.
+//! `repo:<nombre>`, `aur:<base>`, `build` y `remove:<nombre>`), avisos destacados para
+//! compilación de repositorios y revisión de código / `PKGBUILD` con scroll monoespaciado.
 
 use crate::state::{
     ConfirmOptionKind, build_confirm_response, classify_confirm_option, is_pkgbuild_review,
+    is_repo_build_confirm, split_repo_build_body,
 };
 use gekko_core::{Backend, ConfirmRequest};
 use gekko_i18n::t;
@@ -13,19 +14,46 @@ use gtk4::prelude::*;
 use std::cell::Cell;
 use std::rc::Rc;
 
+/// Componentes construidos de un diálogo de confirmación (también inspeccionables en `--self-test`).
+pub struct BuiltConfirmDialog {
+    pub window: gtk4::Window,
+    pub checks: Vec<(String, gtk4::CheckButton)>,
+    pub accept_btn: gtk4::Button,
+    pub has_warning_banner: bool,
+}
+
 /// Muestra un diálogo modal GTK4 a partir de un `ConfirmRequest` y envía la respuesta
 /// mediante `backend.respond(...)` al aceptar, cancelar o cerrar la ventana.
 pub fn show_confirm_dialog(parent: &gtk4::Window, req: ConfirmRequest, backend: Backend) {
-    let pkgbuild_mode = is_pkgbuild_review(&req);
+    let built = build_confirm_window(Some(parent), req, backend);
+    built.window.present();
+}
 
-    let dialog = gtk4::Window::builder()
+/// Construye la ventana de confirmación sin mostrarla todavía (reutilizable en `--self-test`).
+pub fn build_confirm_window(
+    parent: Option<&gtk4::Window>,
+    req: ConfirmRequest,
+    backend: Backend,
+) -> BuiltConfirmDialog {
+    let pkgbuild_mode = is_pkgbuild_review(&req);
+    let repo_build_mode = is_repo_build_confirm(&req);
+
+    let mut builder = gtk4::Window::builder()
         .title(&req.title)
-        .modal(true)
-        .transient_for(parent)
-        .default_width(if pkgbuild_mode { 760 } else { 540 })
+        .modal(parent.is_some())
+        .default_width(if pkgbuild_mode {
+            760
+        } else if repo_build_mode {
+            580
+        } else {
+            540
+        })
         .default_height(if pkgbuild_mode { 560 } else { -1 })
-        .resizable(true)
-        .build();
+        .resizable(true);
+    if let Some(parent_win) = parent {
+        builder = builder.transient_for(parent_win);
+    }
+    let dialog = builder.build();
     dialog.add_css_class("gekko-dialog");
 
     let root = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
@@ -54,7 +82,7 @@ pub fn show_confirm_dialog(parent: &gtk4::Window, req: ConfirmRequest, backend: 
     }
     root.append(&header_row);
 
-    let mut checks: Vec<(String, bool, gtk4::CheckButton)> = Vec::with_capacity(req.options.len());
+    let mut has_warning_banner = false;
 
     if pkgbuild_mode {
         let hint_text = t!("confirm-pkgbuild-hint");
@@ -91,6 +119,45 @@ pub fn show_confirm_dialog(parent: &gtk4::Window, req: ConfirmRequest, backend: 
             .build();
         frame.append(&scroller);
         root.append(&frame);
+    } else if repo_build_mode {
+        let parts = split_repo_build_body(&req.body);
+        if let Some(intro) = parts.intro {
+            let intro_label = gtk4::Label::new(Some(&intro));
+            intro_label.set_halign(gtk4::Align::Start);
+            intro_label.set_wrap(true);
+            intro_label.set_xalign(0.0);
+            root.append(&intro_label);
+        }
+        if let Some(command) = parts.command {
+            let cmd_label = gtk4::Label::new(Some(&command));
+            cmd_label.add_css_class("gekko-confirm-cmd");
+            cmd_label.set_halign(gtk4::Align::Fill);
+            cmd_label.set_wrap(true);
+            cmd_label.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+            cmd_label.set_xalign(0.0);
+            cmd_label.set_selectable(true);
+            root.append(&cmd_label);
+        }
+        if !parts.warning.is_empty() {
+            let warn_banner = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+            warn_banner.add_css_class("gekko-banner-warning");
+            warn_banner.set_valign(gtk4::Align::Center);
+
+            let warn_icon = gtk4::Image::from_icon_name("dialog-warning-symbolic");
+            warn_icon.set_pixel_size(18);
+            warn_icon.set_valign(gtk4::Align::Center);
+            warn_banner.append(&warn_icon);
+
+            let warn_label = gtk4::Label::new(Some(&parts.warning));
+            warn_label.set_halign(gtk4::Align::Start);
+            warn_label.set_hexpand(true);
+            warn_label.set_wrap(true);
+            warn_label.set_xalign(0.0);
+            warn_banner.append(&warn_label);
+
+            root.append(&warn_banner);
+            has_warning_banner = true;
+        }
     } else {
         let body_label = gtk4::Label::new(Some(&req.body));
         body_label.set_halign(gtk4::Align::Start);
@@ -98,6 +165,8 @@ pub fn show_confirm_dialog(parent: &gtk4::Window, req: ConfirmRequest, backend: 
         body_label.set_xalign(0.0);
         root.append(&body_label);
     }
+
+    let mut checks: Vec<(String, bool, gtk4::CheckButton)> = Vec::with_capacity(req.options.len());
 
     if !req.options.is_empty() {
         let toggleable_count = if req.multiple {
@@ -121,22 +190,25 @@ pub fn show_confirm_dialog(parent: &gtk4::Window, req: ConfirmRequest, backend: 
 
         let list = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
         let mut first_radio: Option<gtk4::CheckButton> = None;
+        let mut built_cards: Vec<(bool, gtk4::Box, gtk4::CheckButton)> =
+            Vec::with_capacity(req.options.len());
 
         for opt in &req.options {
             let kind = classify_confirm_option(opt);
-            let card = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+            let card = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+            card.set_valign(gtk4::Align::Center);
             match kind {
                 ConfirmOptionKind::Remove => card.add_css_class("gekko-confirm-option-remove"),
-                ConfirmOptionKind::AurBuild => card.add_css_class("gekko-confirm-option-aur"),
+                ConfirmOptionKind::AurBuild | ConfirmOptionKind::RepoBuild => {
+                    card.add_css_class("gekko-confirm-option-aur")
+                }
                 ConfirmOptionKind::RepoDep
                 | ConfirmOptionKind::IgnoreUpdates
                 | ConfirmOptionKind::Standard => card.add_css_class("gekko-confirm-option"),
             }
 
-            let top_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-            top_row.set_valign(gtk4::Align::Center);
-
             let check = gtk4::CheckButton::new();
+            check.set_valign(gtk4::Align::Center);
             if !req.multiple {
                 if let Some(group_leader) = &first_radio {
                     check.set_group(Some(group_leader));
@@ -144,14 +216,20 @@ pub fn show_confirm_dialog(parent: &gtk4::Window, req: ConfirmRequest, backend: 
                     first_radio = Some(check.clone());
                 }
             }
-            check.set_active(opt.selected);
             check.set_sensitive(!opt.locked);
-            top_row.append(&check);
+            card.append(&check);
+
+            let content_col = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+            content_col.set_hexpand(true);
+
+            let top_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+            top_row.set_valign(gtk4::Align::Center);
 
             let opt_label = gtk4::Label::new(Some(&opt.label));
             opt_label.add_css_class("gekko-pkg-name");
             opt_label.set_halign(gtk4::Align::Start);
             opt_label.set_hexpand(true);
+            opt_label.set_wrap(true);
             opt_label.set_xalign(0.0);
             top_row.append(&opt_label);
 
@@ -169,6 +247,13 @@ pub fn show_confirm_dialog(parent: &gtk4::Window, req: ConfirmRequest, backend: 
                     aur_badge.add_css_class("gekko-badge");
                     aur_badge.add_css_class("gekko-badge-update");
                     top_row.append(&aur_badge);
+                }
+                ConfirmOptionKind::RepoBuild => {
+                    let text = t!("confirm-build");
+                    let build_badge = gtk4::Label::new(Some(&text));
+                    build_badge.add_css_class("gekko-badge");
+                    build_badge.add_css_class("gekko-badge-update");
+                    top_row.append(&build_badge);
                 }
                 ConfirmOptionKind::RepoDep => {
                     let text = t!("confirm-badge-repo");
@@ -205,20 +290,65 @@ pub fn show_confirm_dialog(parent: &gtk4::Window, req: ConfirmRequest, backend: 
                 top_row.append(&detail_badge);
             }
 
-            card.append(&top_row);
+            content_col.append(&top_row);
 
             if let Some(desc) = &opt.description {
                 let desc_label = gtk4::Label::new(Some(desc));
-                desc_label.add_css_class("gekko-pkg-summary");
-                desc_label.set_halign(gtk4::Align::Start);
+                if kind == ConfirmOptionKind::RepoBuild {
+                    desc_label.add_css_class("gekko-confirm-cmd");
+                    desc_label.set_halign(gtk4::Align::Fill);
+                    desc_label.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+                } else {
+                    desc_label.add_css_class("gekko-pkg-summary");
+                    desc_label.set_halign(gtk4::Align::Start);
+                }
                 desc_label.set_wrap(true);
                 desc_label.set_xalign(0.0);
-                desc_label.set_margin_start(28);
-                card.append(&desc_label);
+                content_col.append(&desc_label);
             }
 
+            if !opt.locked {
+                let click = gtk4::GestureClick::new();
+                let check_ref = check.clone();
+                let multiple = req.multiple;
+                click.connect_released(move |_, _, _, _| {
+                    if multiple {
+                        check_ref.set_active(!check_ref.is_active());
+                    } else {
+                        check_ref.set_active(true);
+                    }
+                });
+                content_col.add_controller(click);
+            }
+
+            card.append(&content_col);
             list.append(&card);
+            built_cards.push((opt.selected, card, check.clone()));
             checks.push((opt.id.clone(), opt.locked, check));
+        }
+
+        // Aplicar selección inicial después de enlazar todo el grupo radio en GTK4.
+        for (selected, _, check) in &built_cards {
+            if req.multiple {
+                check.set_active(*selected);
+            } else if *selected {
+                check.set_active(true);
+            }
+        }
+
+        // Resaltar visualmente la tarjeta activa y mantenerla sincronizada al cambiar.
+        for (_, card, check) in built_cards {
+            if check.is_active() {
+                card.add_css_class("gekko-confirm-option-selected");
+            }
+            let card_ref = card.clone();
+            check.connect_toggled(move |btn| {
+                if btn.is_active() {
+                    card_ref.add_css_class("gekko-confirm-option-selected");
+                } else {
+                    card_ref.remove_css_class("gekko-confirm-option-selected");
+                }
+            });
         }
 
         if let Some(bar) = toggle_all_bar {
@@ -276,7 +406,13 @@ pub fn show_confirm_dialog(parent: &gtk4::Window, req: ConfirmRequest, backend: 
 
     let cancel_fallback = t!("confirm-cancel");
     let cancel_text = req.cancel_label.as_deref().unwrap_or(&cancel_fallback);
-    let default_accept = if pkgbuild_mode && req.title.to_ascii_lowercase().contains("pkgbuild") {
+    let build_selected_initially = repo_build_mode
+        && checks
+            .iter()
+            .any(|(id, _, btn)| id == "build" && btn.is_active());
+    let default_accept = if (pkgbuild_mode && req.title.to_ascii_lowercase().contains("pkgbuild"))
+        || build_selected_initially
+    {
         t!("confirm-build")
     } else {
         t!("confirm-accept")
@@ -289,11 +425,31 @@ pub fn show_confirm_dialog(parent: &gtk4::Window, req: ConfirmRequest, backend: 
     let accept_btn = gtk4::Button::with_label(accept_text);
     accept_btn.add_css_class("gekko-btn-primary");
 
+    if repo_build_mode
+        && req.accept_label.is_none()
+        && let Some((_, _, build_btn)) = checks.iter().find(|(id, _, _)| id == "build")
+    {
+        let accept_ref = accept_btn.clone();
+        build_btn.connect_toggled(move |btn| {
+            let label = if btn.is_active() {
+                t!("confirm-build")
+            } else {
+                t!("confirm-accept")
+            };
+            accept_ref.set_label(&label);
+        });
+    }
+
     actions.append(&cancel_btn);
     actions.append(&accept_btn);
     root.append(&actions);
 
     dialog.set_child(Some(&root));
+
+    let exposed_checks: Vec<(String, gtk4::CheckButton)> = checks
+        .iter()
+        .map(|(id, _, btn)| (id.clone(), btn.clone()))
+        .collect();
 
     let responded = Rc::new(Cell::new(false));
     let req_rc = Rc::new(req);
@@ -345,5 +501,10 @@ pub fn show_confirm_dialog(parent: &gtk4::Window, req: ConfirmRequest, backend: 
         });
     }
 
-    dialog.present();
+    BuiltConfirmDialog {
+        window: dialog,
+        checks: exposed_checks,
+        accept_btn,
+        has_warning_banner,
+    }
 }
