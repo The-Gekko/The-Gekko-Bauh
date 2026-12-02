@@ -16,5 +16,13 @@ gekko-gems.workspace = true
 gekko-i18n.workspace = true
 tokio.workspace = true
 
+[features]
+default = ["arch", "flatpak", "eopkg", "appimage", "github"]
+arch = ["gekko-gems/arch"]
+flatpak = ["gekko-gems/flatpak"]
+eopkg = ["gekko-gems/eopkg"]
+appimage = ["gekko-gems/appimage"]
+github = ["gekko-gems/github"]
+
 [lints]
 workspace = true

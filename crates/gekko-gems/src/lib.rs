@@ -19,8 +19,11 @@ pub async fn available() -> Result<Vec<Arc<dyn Gem>>> {
 /// no hay nada.
 pub async fn available_with(config: &Config) -> Result<Vec<Arc<dyn Gem>>> {
     let mut gems: Vec<Arc<dyn Gem>> = Vec::new();
+    // Sin la feature `arch` nunca se asigna.
+    #[cfg_attr(not(feature = "arch"), allow(unused_mut))]
     let mut arch_error = None;
 
+    #[cfg(feature = "arch")]
     if config.gem_enabled(GemId::Arch) {
         match gem_arch::ArchGem::new() {
             Ok(arch) => gems.push(Arc::new(arch)),
@@ -28,6 +31,7 @@ pub async fn available_with(config: &Config) -> Result<Vec<Arc<dyn Gem>>> {
         }
     }
 
+    #[cfg(feature = "flatpak")]
     if config.gem_enabled(GemId::Flatpak) {
         let flatpak = gem_flatpak::FlatpakGem::new();
         if flatpak.can_work().await.is_ok() {
@@ -35,6 +39,7 @@ pub async fn available_with(config: &Config) -> Result<Vec<Arc<dyn Gem>>> {
         }
     }
 
+    #[cfg(feature = "eopkg")]
     if config.gem_enabled(GemId::Eopkg) {
         let eopkg = gem_eopkg::EopkgGem::new();
         if eopkg.can_work().await.is_ok() {
@@ -42,6 +47,7 @@ pub async fn available_with(config: &Config) -> Result<Vec<Arc<dyn Gem>>> {
         }
     }
 
+    #[cfg(feature = "appimage")]
     if config.gem_enabled(GemId::AppImage) {
         let appimage = gem_appimage::AppImageGem::new();
         if appimage.can_work().await.is_ok() {
@@ -49,6 +55,7 @@ pub async fn available_with(config: &Config) -> Result<Vec<Arc<dyn Gem>>> {
         }
     }
 
+    #[cfg(feature = "github")]
     if config.gem_enabled(GemId::Github) {
         let github = gem_github::GithubGem::new();
         if github.can_work().await.is_ok() {

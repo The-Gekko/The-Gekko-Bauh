@@ -22,5 +22,13 @@ ksni = "0.3"
 zbus = { version = "6", default-features = false, features = ["tokio", "proxy", "service"] }
 futures-util = { version = "0.3", default-features = false }
 
+[features]
+default = ["arch", "flatpak", "eopkg", "appimage", "github"]
+arch = ["gekko-gems/arch"]
+flatpak = ["gekko-gems/flatpak"]
+eopkg = ["gekko-gems/eopkg"]
+appimage = ["gekko-gems/appimage"]
+github = ["gekko-gems/github"]
+
 [lints]
 workspace = true

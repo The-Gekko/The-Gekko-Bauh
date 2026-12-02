@@ -9,11 +9,21 @@ publish = false
 
 [dependencies]
 gekko-core.workspace = true
-gem-arch.workspace = true
-gem-flatpak.workspace = true
-gem-eopkg.workspace = true
-gem-appimage.workspace = true
-gem-github.workspace = true
+gem-arch = { workspace = true, optional = true }
+gem-flatpak = { workspace = true, optional = true }
+gem-eopkg = { workspace = true, optional = true }
+gem-appimage = { workspace = true, optional = true }
+gem-github = { workspace = true, optional = true }
+
+# Cada fuente se puede dejar fuera al compilar. En Solus no hay pacman: un binario con `arch` ni
+# arrancaría, porque enlaza libalpm. Con todo activo es lo de siempre.
+[features]
+default = ["arch", "flatpak", "eopkg", "appimage", "github"]
+arch = ["dep:gem-arch"]
+flatpak = ["dep:gem-flatpak"]
+eopkg = ["dep:gem-eopkg"]
+appimage = ["dep:gem-appimage"]
+github = ["dep:gem-github"]
 
 [lints]
 workspace = true

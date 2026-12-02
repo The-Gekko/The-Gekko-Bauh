@@ -18,7 +18,7 @@ gem-eopkg = { path = "crates/gem-eopkg", version = "0.11.0" }
 gem-appimage = { path = "crates/gem-appimage", version = "0.11.0" }
 gem-github = { path = "crates/gem-github", version = "0.11.0" }
 gekko-helper = { path = "crates/gekko-helper", version = "0.11.0" }
-gekko-gems = { path = "crates/gekko-gems", version = "0.11.0" }
+gekko-gems = { path = "crates/gekko-gems", version = "0.11.0", default-features = false }
 async-trait = "0.1"
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
