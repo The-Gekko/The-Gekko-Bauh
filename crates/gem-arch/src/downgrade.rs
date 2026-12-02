@@ -99,7 +99,10 @@ pub async fn download(
 ) -> Result<PathBuf> {
     validate_name(name).map_err(|err| Error::Other(err.to_string()))?;
     if version.contains('/') || version.contains("..") {
-        return Err(Error::Other(format!("versión no válida: {version:?}")));
+        return Err(Error::Other(gekko_i18n::t!(
+            "arch-invalid-version",
+            version = format!("{version:?}")
+        )));
     }
     std::fs::create_dir_all(dir)
         .map_err(|err| Error::Other(format!("{}: {err}", dir.display())))?;
@@ -108,7 +111,7 @@ pub async fn download(
         let file = url.rsplit('/').next().unwrap_or(name);
         let dest = dir.join(file);
         let sig = dir.join(format!("{file}.sig"));
-        ctx.log(format!("probando {url}"));
+        ctx.log(gekko_i18n::t!("arch-archive-trying", url = url.as_str()));
         let io = |err: std::io::Error| Error::Command {
             command: "curl".into(),
             message: err.to_string(),
@@ -121,15 +124,22 @@ pub async fn download(
         if !curl(&format!("{url}.sig"), &sig).await.map_err(io)? {
             let _ = std::fs::remove_file(&dest);
             let _ = std::fs::remove_file(&sig);
-            return Err(Error::Other(format!(
-                "{name} {version}: el archivo de Arch no tiene la firma (.sig); no se instala sin ella"
+            return Err(Error::Other(gekko_i18n::t!(
+                "arch-archive-no-signature",
+                name = name,
+                version = version
             )));
         }
-        ctx.log(format!("descargado {}", dest.display()));
+        ctx.log(gekko_i18n::t!(
+            "arch-archive-downloaded",
+            path = dest.display().to_string()
+        ));
         return Ok(dest);
     }
-    Err(Error::Other(format!(
-        "{name} {version} no está en la caché ni en el Arch Linux Archive"
+    Err(Error::Other(gekko_i18n::t!(
+        "arch-archive-missing",
+        name = name,
+        version = version
     )))
 }
 

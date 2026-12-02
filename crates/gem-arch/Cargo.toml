@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 gekko-core.workspace = true
+gekko-i18n.workspace = true
 async-trait.workspace = true
 tokio.workspace = true
 alpm = "5"

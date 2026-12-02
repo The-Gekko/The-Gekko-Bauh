@@ -54,3 +54,7 @@ tray-no-status-icons = der Desktop zeigt keine Infobereich-Symbole ({ $error });
 tray-nothing-to-show = weder Infobereich noch Desktop-Benachrichtigungen: keine Möglichkeit zu benachrichtigen
 tray-interval-invalid = --interval braucht eine Anzahl Minuten größer als 0
 tray-unknown-option = unbekannte Option: { $option }
+
+## Values
+
+value-yes = ja

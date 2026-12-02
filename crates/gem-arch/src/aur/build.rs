@@ -87,7 +87,11 @@ async fn run_streaming(mut cmd: Command, what: &str, ctx: &TaskContext) -> Resul
     } else {
         Err(Error::Command {
             command: what.into(),
-            message: format!("terminó con {status}:\n{}", tail.join("\n")),
+            message: format!(
+                "{}:\n{}",
+                gekko_i18n::t!("command-exit-status", status = status.to_string()),
+                tail.join("\n")
+            ),
         })
     }
 }
@@ -119,8 +123,9 @@ pub async fn fetch(root: &Path, base: &str, ctx: &TaskContext) -> Result<PathBuf
         run_streaming(clone, "git clone", ctx).await?;
     }
     if !dir.join("PKGBUILD").is_file() {
-        return Err(Error::Other(format!(
-            "{base}: el repositorio del AUR no tiene PKGBUILD"
+        return Err(Error::Other(gekko_i18n::t!(
+            "arch-aur-no-pkgbuild",
+            name = base
         )));
     }
     Ok(dir)

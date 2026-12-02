@@ -136,3 +136,81 @@ appimage-release-missing = { $repo } has no “{ $tag }” release
 appimage-nothing-matches = { $repo } { $tag }: nothing matches { $pattern }
 appimage-invalid-zsync = { $url }: not a valid .zsync
 appimage-not-https = { $name }: the download is not HTTPS
+
+## Arch (pacman and AUR)
+
+arch-aur-no-response = no response: { $error }
+arch-aur-search-failed = the search failed: { $error }
+arch-computing-upgrade = Computing the upgrade
+arch-confirm-upgrade-title = Upgrade packages
+arch-confirm-upgrade-body = Review what will be upgraded. Whatever you untick stays at its current version.
+arch-repositories = repositories
+arch-missing-build-tools-title = Build tools are missing
+arch-missing-build-tools-body = AUR packages have to be built, and that needs installing:
+arch-resolving-aur = Resolving AUR dependencies
+arch-repo-dependency = dependency from the repositories
+arch-aur-builds = AUR, built: { $packages }
+arch-confirm-aur-title = Install from the AUR
+arch-confirm-aur-body =
+    { $count ->
+        [one] { $targets } needs { $count } AUR package to be built. You will be able to review each PKGBUILD before building.
+       *[other] { $targets } needs { $count } AUR packages to be built. You will be able to review each PKGBUILD before building.
+    }
+arch-downloading-aur = Downloading { $name } from the AUR
+arch-review-pkgbuild = Review the PKGBUILD of { $name }
+arch-installing-repo-deps = Installing dependencies from the repositories
+arch-building = Building { $name }
+arch-makepkg-incomplete = makepkg did not produce every package of { $name }: { $files }
+arch-will-be-removed = will be removed
+arch-installed-version = { $version } (installed)
+arch-no-local-db = { $path } does not exist
+arch-reading-local-db = arch: reading the local database
+arch-checking-aur = arch: checking the AUR
+arch-syncing-databases = Syncing the pacman databases
+arch-sync-failed = could not download the new databases ({ $error }); using the system ones
+arch-checking-aur-status = Checking the AUR
+arch-not-in-any-repo = { $name } is not in any repository nor in the AUR
+arch-computing-dependencies = Computing dependencies
+arch-confirm-install-title = Confirm installation
+arch-confirm-install-body = Installing { $name } also changes these packages:
+arch-checking-dependencies = Checking dependencies
+arch-confirm-uninstall = Are you sure you want to uninstall { $name }?
+arch-skipped-local = not in any repository nor in the AUR, skipped: { $names }
+arch-in-ignorepkg = { $name } is in IgnorePkg in /etc/pacman.conf; remove it from there to update it again
+arch-not-installed = { $name } is not installed
+arch-already-at = { $name } is already at { $version }
+arch-searching-version = Looking for { $name } { $version }
+arch-version-unavailable = { $name } { $version } is not in the cache, and the Arch Linux Archive only has the official repositories ({ $name } is from { $origin })
+arch-confirm-downgrade-title = Go back to { $name } { $version }
+arch-confirm-downgrade-from-archive = { $name } will go from { $installed } to { $version }, downloaded from the Arch Linux Archive with its signature.
+arch-confirm-downgrade-from-cache = { $name } will go from { $installed } to { $version }, from the local cache.
+arch-ignore-after-downgrade = Do not offer updates for { $name }
+arch-ignore-after-downgrade-why = Otherwise the next upgrade will bring it back up
+arch-downloading-version = Downloading { $name } { $version }
+arch-invalid-version = invalid version: { $version }
+arch-archive-no-signature = { $name } { $version }: the Arch archive has no signature (.sig); it is not installed without it
+arch-archive-missing = { $name } { $version } is not in the cache nor in the Arch Linux Archive
+arch-archive-trying = trying { $url }
+arch-archive-downloaded = downloaded { $path }
+arch-pacman-conf-unreadable = could not read pacman.conf: { $error }
+arch-plan-needs = { $package } needs { $dependency }
+arch-plan-unresolved = unresolved dependencies: { $details }
+arch-plan-conflict = { $package } conflicts with { $other }
+arch-plan-conflicts = conflicts: { $details }
+arch-plan-invalid-arch = invalid architecture: { $names }
+arch-not-in-repos = { $name } is not in the repositories
+arch-aur-not-found = { $name } is not in the AUR
+arch-aur-unsatisfiable = { $needed_by } needs { $dependency }, which is not installed nor in the repositories nor in the AUR
+arch-aur-cycle = circular dependencies: { $chain }
+arch-aur-no-pkgbuild = { $name }: the AUR repository has no PKGBUILD
+
+## Values
+
+value-yes = yes
+
+## CLI
+
+cli-usage = usage: gekko-bauh-cli [--mock] <search TEXT | installed | updates | install [ORIGIN/]NAME | remove NAME | upgrade [NAME...] | history NAME | downgrade NAME VERSION>
+cli-nothing-to-apply = there are no updates to apply
+cli-package-not-found = package not found: { $name }
+cli-continue = Continue? [y/N]

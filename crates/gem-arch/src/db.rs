@@ -61,7 +61,12 @@ impl From<alpm::Error> for DbError {
 pub type DbResult<T> = Result<T, DbError>;
 
 pub fn load_config() -> DbResult<Config> {
-    Config::new().map_err(|err| DbError(format!("no se pudo leer pacman.conf: {err}")))
+    Config::new().map_err(|err| {
+        DbError(gekko_i18n::t!(
+            "arch-pacman-conf-unreadable",
+            error = err.to_string()
+        ))
+    })
 }
 
 /// Handle sobre las bases de datos del sistema, tal como las dejó el último `pacman -Sy`.

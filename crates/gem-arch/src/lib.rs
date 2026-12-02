@@ -78,7 +78,7 @@ impl ArchGem {
                 ctx.message(
                     MessageLevel::Warning,
                     "AUR",
-                    format!("sin respuesta: {err}"),
+                    gekko_i18n::t!("arch-aur-no-response", error = err.to_string()),
                 );
                 HashMap::new()
             }
@@ -89,7 +89,7 @@ impl ArchGem {
     async fn upgrade_repos(&self, repo: &[&PackageId], ctx: &TaskContext) -> Result<()> {
         // `-Syu` es la única forma segura de actualizar en Arch: lo no elegido se deja fuera con
         // `--ignore`. El plan se calcula sobre la copia fresca, que es lo que verá pacman tras sincronizar.
-        ctx.status("Calculando la actualización");
+        ctx.status(gekko_i18n::t!("arch-computing-upgrade"));
         let selected: HashSet<String> = repo.iter().map(|id| id.name.clone()).collect();
         let own_ignored = self.ignored_names(ctx);
         let cache_dir = self.cache_dir.clone();
@@ -113,14 +113,18 @@ impl ArchGem {
             })
             .await?;
         if plan.is_empty() {
-            ctx.message(MessageLevel::Info, "pacman", "no hay nada que actualizar");
+            ctx.message(
+                MessageLevel::Info,
+                "pacman",
+                gekko_i18n::t!("nothing-to-update"),
+            );
             return Ok(());
         }
 
         let answer = ctx
             .confirm(
-                "Actualizar paquetes",
-                "Revisa lo que se va a actualizar. Lo que desmarques se queda en su versión actual.",
+                gekko_i18n::t!("arch-confirm-upgrade-title"),
+                gekko_i18n::t!("arch-confirm-upgrade-body"),
                 plan_options(&plan, true),
                 true,
             )
@@ -165,14 +169,14 @@ impl ArchGem {
             .map(|name| ConfirmOption {
                 selected: true,
                 locked: true,
-                description: Some("repositorios".into()),
+                description: Some(gekko_i18n::t!("arch-repositories")),
                 ..ConfirmOption::new(format!("repo:{name}"), name.clone())
             })
             .collect();
         let answer = ctx
             .confirm(
-                "Faltan herramientas para compilar",
-                "Para instalar paquetes del AUR hay que compilarlos, y para eso hace falta instalar:",
+                gekko_i18n::t!("arch-missing-build-tools-title"),
+                gekko_i18n::t!("arch-missing-build-tools-body"),
                 options,
                 true,
             )
@@ -200,7 +204,7 @@ impl ArchGem {
     async fn aur_transaction(&self, targets: Vec<String>, ctx: &TaskContext) -> Result<()> {
         self.ensure_build_tools(ctx).await?;
 
-        ctx.status("Resolviendo dependencias del AUR");
+        ctx.status(gekko_i18n::t!("arch-resolving-aur"));
         let aur = self.aur.clone();
         let runtime = tokio::runtime::Handle::current();
         let wanted = targets.clone();
@@ -222,7 +226,7 @@ impl ArchGem {
             .map(|name| ConfirmOption {
                 selected: true,
                 locked: true,
-                description: Some("dependencia de los repositorios".into()),
+                description: Some(gekko_i18n::t!("arch-repo-dependency")),
                 ..ConfirmOption::new(format!("repo:{name}"), name.clone())
             })
             .collect();
@@ -233,17 +237,20 @@ impl ArchGem {
                 selected: true,
                 locked: true,
                 detail: Some(step.version.clone()),
-                description: Some(format!("AUR, se compila: {}", pkgs.join(", "))),
+                description: Some(gekko_i18n::t!(
+                    "arch-aur-builds",
+                    packages = pkgs.join(", ")
+                )),
                 ..ConfirmOption::new(format!("aur:{}", step.base), step.base.clone())
             }
         }));
         let answer = ctx
             .confirm(
-                "Instalar desde el AUR",
-                format!(
-                    "Para {} hay que compilar {} paquete(s) del AUR. Antes de compilar podrás revisar cada PKGBUILD.",
-                    targets.join(", "),
-                    plan.steps.len()
+                gekko_i18n::t!("arch-confirm-aur-title"),
+                gekko_i18n::t!(
+                    "arch-confirm-aur-body",
+                    targets = targets.join(", "),
+                    count = plan.steps.len()
                 ),
                 options,
                 true,
@@ -257,12 +264,15 @@ impl ArchGem {
         let mut dirs = Vec::with_capacity(plan.steps.len());
         for step in &plan.steps {
             ctx.check_cancelled()?;
-            ctx.status(format!("Descargando {} del AUR", step.base));
+            ctx.status(gekko_i18n::t!(
+                "arch-downloading-aur",
+                name = step.base.as_str()
+            ));
             let dir = aur::build::fetch(&root, &step.base, ctx).await?;
             let pkgbuild = aur::build::read_pkgbuild(&dir)?;
             let review = ctx
                 .confirm(
-                    format!("Revisa el PKGBUILD de {}", step.base),
+                    gekko_i18n::t!("arch-review-pkgbuild", name = step.base.as_str()),
                     pkgbuild,
                     Vec::new(),
                     false,
@@ -275,7 +285,7 @@ impl ArchGem {
         }
 
         if !plan.repo_deps.is_empty() {
-            ctx.status("Instalando dependencias de los repositorios");
+            ctx.status(gekko_i18n::t!("arch-installing-repo-deps"));
             let names: Vec<String> = plan.repo_deps.iter().cloned().collect();
             helper_client::run(
                 Call::Install {
@@ -290,20 +300,20 @@ impl ArchGem {
 
         for (step, dir) in plan.steps.iter().zip(&dirs) {
             ctx.check_cancelled()?;
-            ctx.status(format!("Compilando {}", step.base));
+            ctx.status(gekko_i18n::t!("arch-building", name = step.base.as_str()));
             ctx.progress(None);
             aur::build::build(dir, ctx).await?;
             let files = aur::build::package_files(dir).await?;
             let deps = aur::build::pick_files(&files, &step.deps);
             let explicit = aur::build::pick_files(&files, &step.explicit);
             if deps.len() != step.deps.len() || explicit.len() != step.explicit.len() {
-                return Err(Error::Other(format!(
-                    "makepkg no generó todos los paquetes de {}: {}",
-                    step.base,
-                    files.join(", ")
+                return Err(Error::Other(gekko_i18n::t!(
+                    "arch-makepkg-incomplete",
+                    name = step.base.as_str(),
+                    files = files.join(", ")
                 )));
             }
-            ctx.status(format!("Instalando {}", step.base));
+            ctx.status(gekko_i18n::t!("task-install", name = step.base.as_str()));
             if !deps.is_empty() {
                 helper_client::run(
                     Call::InstallFiles {
@@ -488,8 +498,11 @@ fn plan_options(plan: &Plan, selectable_upgrades: bool) -> Vec<ConfirmOption> {
         })
         .collect();
     options.extend(plan.remove.iter().map(|pkg| ConfirmOption {
-        detail: Some("se quitará".into()),
-        description: Some(format!("{} (instalado)", pkg.version)),
+        detail: Some(gekko_i18n::t!("arch-will-be-removed")),
+        description: Some(gekko_i18n::t!(
+            "arch-installed-version",
+            version = pkg.version.as_str()
+        )),
         selected: true,
         locked: true,
         ..ConfirmOption::new(format!("remove:{}", pkg.name), pkg.name.clone())
@@ -514,7 +527,7 @@ impl Gem for ArchGem {
         } else {
             Err(Error::GemUnavailable(
                 GemId::Arch,
-                format!("no existe {}", local.display()),
+                gekko_i18n::t!("arch-no-local-db", path = local.display().to_string()),
             ))
         }
     }
@@ -563,7 +576,7 @@ impl Gem for ArchGem {
                 Err(err) => ctx.message(
                     MessageLevel::Warning,
                     "AUR",
-                    format!("la búsqueda falló: {err}"),
+                    gekko_i18n::t!("arch-aur-search-failed", error = err.to_string()),
                 ),
             }
         }
@@ -575,11 +588,11 @@ impl Gem for ArchGem {
     }
 
     async fn installed(&self, ctx: &TaskContext) -> Result<Vec<Package>> {
-        ctx.substatus("arch: leyendo la base local");
+        ctx.substatus(gekko_i18n::t!("arch-reading-local-db"));
         let locals = self
             .blocking(|conf| Ok(db::local_packages(&db::system_handle(&conf)?)))
             .await?;
-        ctx.substatus("arch: consultando el AUR");
+        ctx.substatus(gekko_i18n::t!("arch-checking-aur"));
         let aur = self.aur_versions(&foreign_names(&locals), ctx).await;
         let ignored = self.ignored_names(ctx);
         Ok(locals
@@ -592,7 +605,7 @@ impl Gem for ArchGem {
     }
 
     async fn updates(&self, ctx: &TaskContext) -> Result<Vec<PackageUpdate>> {
-        ctx.status("Sincronizando las bases de datos de pacman");
+        ctx.status(gekko_i18n::t!("arch-syncing-databases"));
         let cache_dir = self.cache_dir.clone();
         let (locals, sync_error) = self
             .blocking(
@@ -609,12 +622,10 @@ impl Gem for ArchGem {
             ctx.message(
                 MessageLevel::Warning,
                 "pacman",
-                format!(
-                    "no se pudieron descargar las bases nuevas ({err}); se usan las del sistema"
-                ),
+                gekko_i18n::t!("arch-sync-failed", error = err.to_string()),
             );
         }
-        ctx.status("Consultando el AUR");
+        ctx.status(gekko_i18n::t!("arch-checking-aur-status"));
         let aur = self.aur_versions(&foreign_names(&locals), ctx).await;
         let ignored = self.ignored_names(ctx);
         let ignored: HashSet<&str> = ignored.iter().map(String::as_str).collect();
@@ -626,12 +637,12 @@ impl Gem for ArchGem {
             return self.aur_transaction(vec![id.name.clone()], ctx).await;
         }
         if id.origin == ORIGIN_LOCAL {
-            return Err(Error::Unsupported(format!(
-                "{} no está en ningún repositorio ni en el AUR",
-                id.name
+            return Err(Error::Unsupported(gekko_i18n::t!(
+                "arch-not-in-any-repo",
+                name = id.name.as_str()
             )));
         }
-        ctx.status("Calculando dependencias");
+        ctx.status(gekko_i18n::t!("arch-computing-dependencies"));
         let names = vec![id.name.clone()];
         let targets = names.clone();
         // `pacman -S` no sincroniza: el plan se calcula sobre las mismas bases que usará.
@@ -645,8 +656,8 @@ impl Gem for ArchGem {
         if plan.install.len() > 1 || allow_removals {
             let answer = ctx
                 .confirm(
-                    "Confirmar instalación",
-                    format!("Para instalar {} también cambian estos paquetes:", id.name),
+                    gekko_i18n::t!("arch-confirm-install-title"),
+                    gekko_i18n::t!("arch-confirm-install-body", name = id.name.as_str()),
                     plan_options(&plan, false),
                     true,
                 )
@@ -667,7 +678,7 @@ impl Gem for ArchGem {
     }
 
     async fn uninstall(&self, id: &PackageId, ctx: &TaskContext) -> Result<()> {
-        ctx.status("Comprobando dependencias");
+        ctx.status(gekko_i18n::t!("arch-checking-dependencies"));
         let names = vec![id.name.clone()];
         let targets = names.clone();
         let plan = self
@@ -678,8 +689,8 @@ impl Gem for ArchGem {
             .await?;
         let answer = ctx
             .confirm(
-                "Desinstalar",
-                format!("¿Seguro que quieres desinstalar {}?", id.name),
+                gekko_i18n::t!("confirm-uninstall-title"),
+                gekko_i18n::t!("arch-confirm-uninstall", name = id.name.as_str()),
                 if plan.remove.len() > 1 {
                     plan_options(&plan, false)
                 } else {
@@ -706,10 +717,7 @@ impl Gem for ArchGem {
             ctx.message(
                 MessageLevel::Warning,
                 "arch",
-                format!(
-                    "no están en ningún repositorio ni en el AUR, se omiten: {}",
-                    local_only.join(", ")
-                ),
+                gekko_i18n::t!("arch-skipped-local", names = local_only.join(", ")),
             );
         }
         let aur_targets: Vec<String> = foreign
@@ -751,7 +759,7 @@ impl Gem for ArchGem {
                 fields.push(field("info.depends", pkg.depends.join(", ")));
             }
             if pkg.out_of_date.is_some() {
-                fields.push(field("info.out_of_date", "sí"));
+                fields.push(field("info.out_of_date", gekko_i18n::t!("value-yes")));
             }
             return Ok(PackageInfo {
                 description: pkg.description,
@@ -812,9 +820,9 @@ impl Gem for ArchGem {
 
     async fn set_ignore_updates(&self, id: &PackageId, ignore: bool) -> Result<()> {
         if !ignore && self.conf.ignore_pkg.contains(&id.name) {
-            return Err(Error::Unsupported(format!(
-                "{} está en IgnorePkg de /etc/pacman.conf; quítalo de ahí para volver a actualizarlo",
-                id.name
+            return Err(Error::Unsupported(gekko_i18n::t!(
+                "arch-in-ignorepkg",
+                name = id.name.as_str()
             )));
         }
         let (path, name) = (self.ignored_file.clone(), id.name.clone());
@@ -829,12 +837,25 @@ impl Gem for ArchGem {
         let installed = self
             .blocking(move |conf| Ok(db::local_versions(&db::system_handle(&conf)?).remove(&name)))
             .await?
-            .ok_or_else(|| Error::Other(format!("{} no está instalado", id.name)))?;
+            .ok_or_else(|| {
+                Error::Other(gekko_i18n::t!(
+                    "arch-not-installed",
+                    name = id.name.as_str()
+                ))
+            })?;
         if installed == version {
-            return Err(Error::Other(format!("{} ya está en {version}", id.name)));
+            return Err(Error::Other(gekko_i18n::t!(
+                "arch-already-at",
+                name = id.name.as_str(),
+                version = version
+            )));
         }
 
-        ctx.status(format!("Buscando {} {version}", id.name));
+        ctx.status(gekko_i18n::t!(
+            "arch-searching-version",
+            name = id.name.as_str(),
+            version = version
+        ));
         let mut dirs: Vec<PathBuf> = self.conf.cache_dir.iter().map(PathBuf::from).collect();
         dirs.push(aur::build::aur_root().join(&id.name));
         // Lo bajado antes del Arch Linux Archive (con su .sig al lado): un reintento no lo vuelve a descargar.
@@ -842,32 +863,37 @@ impl Gem for ArchGem {
         let cached = downgrade::find_cached(&dirs, &id.name, version);
         let from_archive = cached.is_none() && downgrade::is_official_repo(&id.origin);
         if cached.is_none() && !from_archive {
-            return Err(Error::Unsupported(format!(
-                "{} {version} no está en la caché, y el Arch Linux Archive solo tiene los repositorios oficiales ({} es de {})",
-                id.name, id.name, id.origin
+            return Err(Error::Unsupported(gekko_i18n::t!(
+                "arch-version-unavailable",
+                name = id.name.as_str(),
+                version = version,
+                origin = id.origin.as_str()
             )));
         }
 
         let answer = ctx
             .confirm(
-                format!("Volver a {} {version}", id.name),
-                format!(
-                    "{} pasará de {installed} a {version}, {}.",
-                    id.name,
+                gekko_i18n::t!(
+                    "arch-confirm-downgrade-title",
+                    name = id.name.as_str(),
+                    version = version
+                ),
+                gekko_i18n::t!(
                     if from_archive {
-                        "descargado del Arch Linux Archive con su firma"
+                        "arch-confirm-downgrade-from-archive"
                     } else {
-                        "desde la caché local"
-                    }
+                        "arch-confirm-downgrade-from-cache"
+                    },
+                    name = id.name.as_str(),
+                    installed = installed.as_str(),
+                    version = version
                 ),
                 vec![ConfirmOption {
                     selected: true,
-                    description: Some(
-                        "Si no, la próxima actualización lo volverá a subir de versión".into(),
-                    ),
+                    description: Some(gekko_i18n::t!("arch-ignore-after-downgrade-why")),
                     ..ConfirmOption::new(
                         "ignore",
-                        format!("No ofrecer actualizaciones de {}", id.name),
+                        gekko_i18n::t!("arch-ignore-after-downgrade", name = id.name.as_str()),
                     )
                 }],
                 true,
@@ -880,7 +906,11 @@ impl Gem for ArchGem {
         let file = match cached {
             Some(file) => file,
             None => {
-                ctx.status(format!("Descargando {} {version}", id.name));
+                ctx.status(gekko_i18n::t!(
+                    "arch-downloading-version",
+                    name = id.name.as_str(),
+                    version = version
+                ));
                 let arch = self
                     .conf
                     .architecture

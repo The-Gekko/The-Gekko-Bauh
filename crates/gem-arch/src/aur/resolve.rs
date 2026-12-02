@@ -78,13 +78,16 @@ pub enum ResolveError {
 impl fmt::Display for ResolveError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ResolveError::NotInAur(name) => write!(f, "{name} no está en el AUR"),
-            ResolveError::Unsatisfiable { dep, needed_by } => write!(
-                f,
-                "{needed_by} necesita {dep}, que no está instalado ni en los repositorios ni en el AUR"
-            ),
+            ResolveError::NotInAur(name) => {
+                f.write_str(&gekko_i18n::t!("arch-aur-not-found", name = name.as_str()))
+            }
+            ResolveError::Unsatisfiable { dep, needed_by } => f.write_str(&gekko_i18n::t!(
+                "arch-aur-unsatisfiable",
+                needed_by = needed_by.as_str(),
+                dependency = dep.as_str()
+            )),
             ResolveError::Cycle(chain) => {
-                write!(f, "dependencias circulares: {}", chain.join(" → "))
+                f.write_str(&gekko_i18n::t!("arch-aur-cycle", chain = chain.join(" → ")))
             }
             ResolveError::Aur(err) => write!(f, "AUR: {err}"),
         }

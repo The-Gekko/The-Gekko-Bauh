@@ -54,3 +54,7 @@ tray-no-status-icons = a área de trabalho não mostra ícones de bandeja ({ $er
 tray-nothing-to-show = não há bandeja nem notificações da área de trabalho: não há como avisar
 tray-interval-invalid = --interval pede um número de minutos maior que 0
 tray-unknown-option = opção desconhecida: { $option }
+
+## Values
+
+value-yes = sim

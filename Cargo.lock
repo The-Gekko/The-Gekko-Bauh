@@ -742,6 +742,7 @@ dependencies = [
  "async-trait",
  "gekko-core",
  "gekko-helper",
+ "gekko-i18n",
  "pacmanconf",
  "raur",
  "tokio",

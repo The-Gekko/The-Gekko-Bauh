@@ -59,20 +59,32 @@ fn describe_prepare_error(err: &alpm::PrepareError<'_>) -> String {
         Some(PrepareData::UnsatisfiedDeps(deps)) => {
             let lines: Vec<String> = deps
                 .iter()
-                .map(|d| format!("{} necesita {}", d.target(), d.depend()))
+                .map(|d| {
+                    gekko_i18n::t!(
+                        "arch-plan-needs",
+                        package = d.target().to_string(),
+                        dependency = d.depend().to_string()
+                    )
+                })
                 .collect();
-            format!("dependencias sin resolver: {}", lines.join("; "))
+            gekko_i18n::t!("arch-plan-unresolved", details = lines.join("; "))
         }
         Some(PrepareData::ConflictingDeps(conflicts)) => {
             let lines: Vec<String> = conflicts
                 .iter()
-                .map(|c| format!("{} choca con {}", c.package1().name(), c.package2().name()))
+                .map(|c| {
+                    gekko_i18n::t!(
+                        "arch-plan-conflict",
+                        package = c.package1().name(),
+                        other = c.package2().name()
+                    )
+                })
                 .collect();
-            format!("conflictos: {}", lines.join("; "))
+            gekko_i18n::t!("arch-plan-conflicts", details = lines.join("; "))
         }
         Some(PrepareData::PkgInvalidArch(pkgs)) => {
             let names: Vec<&str> = pkgs.iter().map(|p| p.name()).collect();
-            format!("arquitectura no válida: {}", names.join(", "))
+            gekko_i18n::t!("arch-plan-invalid-arch", names = names.join(", "))
         }
         None => format!("libalpm: {err}"),
     }
@@ -99,8 +111,9 @@ fn fill_and_prepare(handle: &mut Alpm, request: &Request<'_>) -> DbResult<()> {
     match request {
         Request::Install(names) => {
             for name in *names {
-                let pkg = find_in_repos(handle, name)
-                    .ok_or_else(|| DbError(format!("{name} no está en los repositorios")))?;
+                let pkg = find_in_repos(handle, name).ok_or_else(|| {
+                    DbError(gekko_i18n::t!("arch-not-in-repos", name = name.as_str()))
+                })?;
                 handle
                     .trans_add_pkg(pkg)
                     .map_err(|err| DbError(format!("{name}: {}", err.error)))?;
@@ -108,10 +121,9 @@ fn fill_and_prepare(handle: &mut Alpm, request: &Request<'_>) -> DbResult<()> {
         }
         Request::Remove(names) => {
             for name in *names {
-                let pkg = handle
-                    .localdb()
-                    .pkg(name.as_str())
-                    .map_err(|_| DbError(format!("{name} no está instalado")))?;
+                let pkg = handle.localdb().pkg(name.as_str()).map_err(|_| {
+                    DbError(gekko_i18n::t!("arch-not-installed", name = name.as_str()))
+                })?;
                 handle.trans_remove_pkg(pkg)?;
             }
         }

@@ -4,8 +4,6 @@
 use gekko_core::{Backend, Event, PackageId, Query};
 use std::process::ExitCode;
 
-const USAGE: &str = "uso: gekko-bauh-cli [--mock] <search TEXTO | installed | updates | install [ORIGEN/]NOMBRE | remove NOMBRE | upgrade [NOMBRE...] | history NOMBRE | downgrade NOMBRE VERSION>";
-
 #[tokio::main]
 async fn main() -> ExitCode {
     gekko_i18n::init(gekko_core::Config::load_or_default().locale.as_deref());
@@ -66,7 +64,7 @@ async fn main() -> ExitCode {
                     .filter(|id| names.is_empty() || names.contains(&id.name))
                     .collect();
                 if ids.is_empty() {
-                    eprintln!("no hay actualizaciones que aplicar");
+                    eprintln!("{}", gekko_i18n::t!("cli-nothing-to-apply"));
                     Ok(())
                 } else {
                     backend.upgrade(ids).await
@@ -100,7 +98,7 @@ async fn main() -> ExitCode {
             });
         }),
         _ => {
-            eprintln!("{USAGE}");
+            eprintln!("{}", gekko_i18n::t!("cli-usage"));
             return ExitCode::from(2);
         }
     };
@@ -164,7 +162,7 @@ async fn find(backend: &Backend, target: &str) -> Option<PackageId> {
 }
 
 fn not_found(name: &str) -> gekko_core::Result<()> {
-    eprintln!("no se encontró el paquete {name}");
+    eprintln!("{}", gekko_i18n::t!("cli-package-not-found", name = name));
     Err(gekko_core::Error::Cancelled)
 }
 
@@ -180,7 +178,7 @@ async fn ask(req: &gekko_core::ConfirmRequest) -> gekko_core::ConfirmResponse {
             option.detail.as_deref().unwrap_or_default()
         );
     }
-    eprint!("¿Continuar? [s/N] ");
+    eprint!("{} ", gekko_i18n::t!("cli-continue"));
     let line = tokio::task::spawn_blocking(|| {
         let mut line = String::new();
         std::io::stdin().read_line(&mut line).map(|_| line)

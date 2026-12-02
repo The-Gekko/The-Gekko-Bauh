@@ -54,3 +54,7 @@ tray-no-status-icons = l'escriptori no mostra icones de safata ({ $error }); con
 tray-nothing-to-show = no hi ha ni safata ni avisos de l'escriptori: no hi ha manera d'avisar
 tray-interval-invalid = --interval demana un nombre de minuts més gran que 0
 tray-unknown-option = opció desconeguda: { $option }
+
+## Values
+
+value-yes = sí

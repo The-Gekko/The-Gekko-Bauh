@@ -302,7 +302,7 @@ impl Gem for GithubGem {
             field("info.stars", found.stargazers_count.to_string()),
         ];
         if found.archived {
-            fields.push(field("info.archived", "sí"));
+            fields.push(field("info.archived", gekko_i18n::t!("value-yes")));
         }
         Ok(PackageInfo {
             description: found.description.clone(),

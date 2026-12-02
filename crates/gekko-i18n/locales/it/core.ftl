@@ -54,3 +54,7 @@ tray-no-status-icons = il desktop non mostra le icone di notifica ({ $error }); 
 tray-nothing-to-show = né area di notifica né notifiche del desktop: nessun modo per avvisare
 tray-interval-invalid = --interval richiede un numero di minuti maggiore di 0
 tray-unknown-option = opzione sconosciuta: { $option }
+
+## Values
+
+value-yes = sì

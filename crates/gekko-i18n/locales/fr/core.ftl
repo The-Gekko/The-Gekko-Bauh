@@ -54,3 +54,7 @@ tray-no-status-icons = le bureau n'affiche pas les icônes de notification ({ $e
 tray-nothing-to-show = ni zone de notification ni notifications du bureau : aucun moyen de prévenir
 tray-interval-invalid = --interval demande un nombre de minutes supérieur à 0
 tray-unknown-option = option inconnue : { $option }
+
+## Values
+
+value-yes = oui
