@@ -11,6 +11,7 @@ use gekko_core::{
     Backend, Config, ConfirmOption, ConfirmRequest, Error, Event, GemId, MessageLevel, Package,
     PackageId, PackageKind, Query, RequestId, TaskId,
 };
+use gekko_i18n::t;
 use gtk4::prelude::GtkWindowExt;
 use relm4::RelmApp;
 use state::{
@@ -25,6 +26,9 @@ use std::time::{Duration, Instant};
 use theme::{ThemeMode, build_css, resolve_palette};
 
 fn main() -> ExitCode {
+    let config = Config::load_or_default();
+    gekko_i18n::init(config.locale.as_deref());
+
     let args: Vec<String> = std::env::args().skip(1).collect();
     let is_mock = args.iter().any(|a| a == "--mock");
     let is_self_test = args.iter().any(|a| a == "--self-test");
@@ -45,14 +49,18 @@ fn main() -> ExitCode {
         match rt.block_on(gekko_gems::backend()) {
             Ok(backend) => backend,
             Err(err) => {
-                eprintln!("error al iniciar los gestores reales: {err}");
+                eprintln!("{}", t!("ui-startup-error", error = err.to_string()));
                 return ExitCode::FAILURE;
             }
         }
     };
 
     let app = RelmApp::new("org.gekko.bauh").with_args(Vec::new());
-    app.run::<GekkoApp>(AppInit { backend, is_mock });
+    app.run::<GekkoApp>(AppInit {
+        backend,
+        config,
+        is_mock,
+    });
     ExitCode::SUCCESS
 }
 
@@ -89,13 +97,24 @@ fn run_self_test(rt: &tokio::runtime::Runtime, mock_only: bool) -> ExitCode {
 
     // 1b. Verificar creación de la ventana GTK4 de ajustes y mapeos de `Config` sin escribir en disco.
     let settings_win = settings::build_settings_window(None, &Config::default(), None);
-    assert_eq!(settings_win.title().as_deref(), Some("Ajustes"));
+    let expected_settings_title = t!("settings-title");
+    assert_eq!(
+        settings_win.title().as_deref(),
+        Some(expected_settings_title.as_str())
+    );
     assert_eq!(gems_to_config(&GemId::ALL), None);
     assert_eq!(
         ThemeMode::from_config_str(Some("aurora")),
         ThemeMode::Aurora
     );
-    println!("[SETTINGS OK] ventana GTK4 de ajustes y mapeo de Config verificados");
+    let en = gekko_i18n::Localizer::new("en");
+    let es = gekko_i18n::Localizer::new("es");
+    assert_eq!(en.format("settings-title", None), "Settings");
+    assert_eq!(es.format("settings-title", None), "Ajustes");
+    println!(
+        "[SETTINGS OK] ventana GTK4 de ajustes, Config e i18n (idioma activo: {}) verificados",
+        gekko_i18n::language()
+    );
 
     // 2. Verificar todos los flujos del mock (install, error, uninstall, upgrade, ignore, downgrade, cancel).
     let mock_result = rt.block_on(verify_mock_flows());
@@ -275,13 +294,13 @@ async fn verify_mock_flows() -> gekko_core::Result<()> {
             "imported",
             "epic_games_launcher"
         )),
-        "Importada"
+        t!("origin-imported")
     );
     assert!(!supports_package_history(GemId::AppImage));
-    assert_eq!(translate_info_key("info.file"), "Archivo");
+    assert_eq!(translate_info_key("info.file"), t!("info-file"));
     assert_eq!(
         translate_info_key("info.update_source"),
-        "Fuente de actualización"
+        t!("info-update-source")
     );
     assert_eq!(
         origin_badge_text(&PackageId::new(
@@ -292,17 +311,26 @@ async fn verify_mock_flows() -> gekko_core::Result<()> {
         "GitHub"
     );
     assert!(!supports_package_history(GemId::Github));
-    assert_eq!(translate_info_key("info.repository"), "Repositorio");
-    assert_eq!(translate_info_key("info.branch"), "Rama");
-    assert_eq!(translate_info_key("info.last_commit"), "Último commit");
-    assert_eq!(translate_info_key("info.stars"), "Estrellas");
-    assert_eq!(translate_info_key("info.archived"), "Archivado");
+    assert_eq!(translate_info_key("info.repository"), t!("info-repository"));
+    assert_eq!(translate_info_key("info.branch"), t!("info-branch"));
+    assert_eq!(
+        translate_info_key("info.last_commit"),
+        t!("info-last-commit")
+    );
+    assert_eq!(translate_info_key("info.stars"), t!("info-stars"));
+    assert_eq!(translate_info_key("info.archived"), t!("info-archived"));
     assert_eq!(
         translate_info_key_for_gem(GemId::Github, "info.file"),
-        "Ruta del clon"
+        t!("info-file-github")
     );
-    assert!(search_placeholder_text(false, None).contains("dueño/repo o gh:texto"));
-    assert!(search_placeholder_text(false, Some(GemId::Github)).contains("dueño/repo o gh:texto"));
+    assert_eq!(
+        search_placeholder_text(false, None),
+        t!("search-placeholder-all")
+    );
+    assert_eq!(
+        search_placeholder_text(false, Some(GemId::Github)),
+        t!("search-placeholder-github")
+    );
     let gh_sample = Package {
         id: PackageId::new(GemId::Github, "github", "dylanaraps/pfetch"),
         display_name: "dylanaraps/pfetch".into(),

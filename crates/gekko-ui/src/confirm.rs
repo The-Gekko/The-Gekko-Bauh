@@ -8,6 +8,7 @@ use crate::state::{
     ConfirmOptionKind, build_confirm_response, classify_confirm_option, is_pkgbuild_review,
 };
 use gekko_core::{Backend, ConfirmRequest};
+use gekko_i18n::t;
 use gtk4::prelude::*;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -45,7 +46,8 @@ pub fn show_confirm_dialog(parent: &gtk4::Window, req: ConfirmRequest, backend: 
 
     if pkgbuild_mode {
         let lines = req.body.lines().count();
-        let line_badge = gtk4::Label::new(Some(&format!("{lines} líneas")));
+        let lines_text = t!("confirm-lines-badge", count = lines);
+        let line_badge = gtk4::Label::new(Some(&lines_text));
         line_badge.add_css_class("gekko-badge");
         line_badge.add_css_class("gekko-badge-arch");
         header_row.append(&line_badge);
@@ -55,9 +57,8 @@ pub fn show_confirm_dialog(parent: &gtk4::Window, req: ConfirmRequest, backend: 
     let mut checks: Vec<(String, bool, gtk4::CheckButton)> = Vec::with_capacity(req.options.len());
 
     if pkgbuild_mode {
-        let hint = gtk4::Label::new(Some(
-            "Revisa el PKGBUILD antes de continuar. Al aceptar se iniciará la compilación con makepkg.",
-        ));
+        let hint_text = t!("confirm-pkgbuild-hint");
+        let hint = gtk4::Label::new(Some(&hint_text));
         hint.add_css_class("gekko-subtitle");
         hint.set_halign(gtk4::Align::Start);
         hint.set_wrap(true);
@@ -106,8 +107,8 @@ pub fn show_confirm_dialog(parent: &gtk4::Window, req: ConfirmRequest, backend: 
         };
         let toggle_all_bar = if toggleable_count > 1 {
             let bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-            let hint =
-                gtk4::Label::new(Some("Puedes desmarcar las opciones que no quieras incluir"));
+            let hint_text = t!("confirm-uncheck-hint");
+            let hint = gtk4::Label::new(Some(&hint_text));
             hint.add_css_class("gekko-subtitle");
             hint.set_hexpand(true);
             hint.set_halign(gtk4::Align::Start);
@@ -156,32 +157,37 @@ pub fn show_confirm_dialog(parent: &gtk4::Window, req: ConfirmRequest, backend: 
 
             match kind {
                 ConfirmOptionKind::Remove => {
-                    let rm_badge = gtk4::Label::new(Some("Quitar"));
+                    let text = t!("confirm-badge-remove");
+                    let rm_badge = gtk4::Label::new(Some(&text));
                     rm_badge.add_css_class("gekko-badge");
                     rm_badge.add_css_class("gekko-badge-danger");
                     top_row.append(&rm_badge);
                 }
                 ConfirmOptionKind::AurBuild => {
-                    let aur_badge = gtk4::Label::new(Some("AUR · Compilar"));
+                    let text = t!("confirm-badge-aur");
+                    let aur_badge = gtk4::Label::new(Some(&text));
                     aur_badge.add_css_class("gekko-badge");
                     aur_badge.add_css_class("gekko-badge-update");
                     top_row.append(&aur_badge);
                 }
                 ConfirmOptionKind::RepoDep => {
-                    let repo_badge = gtk4::Label::new(Some("Repositorio"));
+                    let text = t!("confirm-badge-repo");
+                    let repo_badge = gtk4::Label::new(Some(&text));
                     repo_badge.add_css_class("gekko-badge");
                     repo_badge.add_css_class("gekko-badge-arch");
                     top_row.append(&repo_badge);
                 }
                 ConfirmOptionKind::IgnoreUpdates => {
-                    let ign_badge = gtk4::Label::new(Some("Fijar versión"));
+                    let text = t!("confirm-badge-pin");
+                    let ign_badge = gtk4::Label::new(Some(&text));
                     ign_badge.add_css_class("gekko-badge");
                     ign_badge.add_css_class("gekko-badge-arch");
                     top_row.append(&ign_badge);
                 }
                 ConfirmOptionKind::Standard => {
                     if opt.locked {
-                        let locked_badge = gtk4::Label::new(Some("Obligatorio"));
+                        let text = t!("confirm-badge-locked");
+                        let locked_badge = gtk4::Label::new(Some(&text));
                         locked_badge.add_css_class("gekko-badge");
                         top_row.append(&locked_badge);
                     }
@@ -216,7 +222,7 @@ pub fn show_confirm_dialog(parent: &gtk4::Window, req: ConfirmRequest, backend: 
         }
 
         if let Some(bar) = toggle_all_bar {
-            let select_all_btn = gtk4::Button::with_label("Marcar todos");
+            let select_all_btn = gtk4::Button::with_label(&t!("confirm-select-all"));
             select_all_btn.add_css_class("gekko-btn");
             {
                 let buttons: Vec<gtk4::CheckButton> = checks
@@ -231,7 +237,7 @@ pub fn show_confirm_dialog(parent: &gtk4::Window, req: ConfirmRequest, backend: 
                 });
             }
 
-            let unselect_btn = gtk4::Button::with_label("Desmarcar opcionales");
+            let unselect_btn = gtk4::Button::with_label(&t!("confirm-unselect-optional"));
             unselect_btn.add_css_class("gekko-btn");
             {
                 let buttons: Vec<gtk4::CheckButton> = checks
@@ -268,13 +274,14 @@ pub fn show_confirm_dialog(parent: &gtk4::Window, req: ConfirmRequest, backend: 
     actions.set_halign(gtk4::Align::End);
     actions.set_margin_top(6);
 
-    let cancel_text = req.cancel_label.as_deref().unwrap_or("Cancelar");
+    let cancel_fallback = t!("confirm-cancel");
+    let cancel_text = req.cancel_label.as_deref().unwrap_or(&cancel_fallback);
     let default_accept = if pkgbuild_mode && req.title.to_ascii_lowercase().contains("pkgbuild") {
-        "Compilar"
+        t!("confirm-build")
     } else {
-        "Aceptar"
+        t!("confirm-accept")
     };
-    let accept_text = req.accept_label.as_deref().unwrap_or(default_accept);
+    let accept_text = req.accept_label.as_deref().unwrap_or(&default_accept);
 
     let cancel_btn = gtk4::Button::with_label(cancel_text);
     cancel_btn.add_css_class("gekko-btn");

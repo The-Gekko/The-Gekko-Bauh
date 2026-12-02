@@ -713,6 +713,7 @@ dependencies = [
  "gekko-core",
  "gekko-gems",
  "gekko-helper",
+ "gekko-i18n",
  "gtk4",
  "relm4",
  "tokio",

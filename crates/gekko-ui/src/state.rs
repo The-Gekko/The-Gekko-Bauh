@@ -6,6 +6,7 @@ use gekko_core::{
     MessageLevel, Package, PackageId, PackageInfo, PackageKind, PackageUpdate, Query, SearchResult,
     TaskId,
 };
+use gekko_i18n::t;
 use std::collections::HashSet;
 
 /// Filtro de estado en la vista principal de paquetes.
@@ -19,12 +20,12 @@ pub enum StatusFilter {
 }
 
 impl StatusFilter {
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            StatusFilter::All => "Todos",
-            StatusFilter::Installed => "Instalados",
-            StatusFilter::Available => "Disponibles",
-            StatusFilter::Updates => "Actualizaciones",
+            StatusFilter::All => t!("filter-all"),
+            StatusFilter::Installed => t!("filter-installed"),
+            StatusFilter::Available => t!("filter-available"),
+            StatusFilter::Updates => t!("filter-updates"),
         }
     }
 }
@@ -88,7 +89,7 @@ impl UiState {
             selected_info: None,
             selected_history: Vec::new(),
             active_tasks: Vec::new(),
-            status_text: "Listo".into(),
+            status_text: t!("status-ready"),
             substatus_text: String::new(),
             progress: None,
             logs: Vec::new(),
@@ -214,9 +215,9 @@ impl UiState {
         let title = title.into();
         let body = body.into();
         let prefix = match level {
-            MessageLevel::Info => "INFO",
-            MessageLevel::Warning => "AVISO",
-            MessageLevel::Error => "ERROR",
+            MessageLevel::Info => t!("log-prefix-info"),
+            MessageLevel::Warning => t!("log-prefix-warning"),
+            MessageLevel::Error => t!("log-prefix-error"),
         };
         self.push_log(format!("[{prefix}] {title}: {body}"));
         let id = self.next_notice_id;
@@ -286,20 +287,28 @@ impl UiState {
                     if self.unsupported_reasons.remove(body) {
                         // Ya registrado como aviso amarillo por `record_unsupported_warning`.
                         if !self.notices.iter().any(|n| n.body == *body) {
-                            self.push_notice(MessageLevel::Warning, "Aviso", body.clone());
+                            self.push_notice(
+                                MessageLevel::Warning,
+                                t!("notice-warning-title"),
+                                body.clone(),
+                            );
                         }
                         return;
                     }
                     if is_unsupported_notice_body(body) {
-                        self.push_notice(MessageLevel::Warning, "Aviso", body.clone());
+                        self.push_notice(
+                            MessageLevel::Warning,
+                            t!("notice-warning-title"),
+                            body.clone(),
+                        );
                         return;
                     }
                 }
                 self.push_notice(*level, title.clone(), body.clone());
             }
             Event::Confirm(req) => {
-                self.status_text = format!("Esperando confirmación: {}", req.title);
-                self.push_log(format!("? Confirmación solicitada: {}", req.title));
+                self.status_text = t!("status-waiting-confirm", title = req.title.as_str());
+                self.push_log(t!("log-confirm-requested", title = req.title.as_str()));
             }
             Event::TaskFinished { task, success } => {
                 self.active_tasks.retain(|(id, _)| id != task);
@@ -307,18 +316,17 @@ impl UiState {
                     self.progress = None;
                     self.substatus_text.clear();
                     if *success {
-                        self.status_text = "Operación completada".into();
+                        self.status_text = t!("status-done");
                     } else {
-                        self.status_text =
-                            "La operación terminó con errores o fue cancelada".into();
+                        self.status_text = t!("status-failed-or-cancelled");
                     }
                 } else if let Some((_, title)) = self.active_tasks.last() {
                     self.status_text = title.clone();
                 }
                 if *success {
-                    self.push_log("✓ Tarea finalizada con éxito");
+                    self.push_log(t!("log-task-succeeded"));
                 } else {
-                    self.push_log("✗ Tarea finalizada sin éxito (error o cancelación)");
+                    self.push_log(t!("log-task-failed"));
                 }
             }
         }
@@ -405,7 +413,7 @@ pub fn format_size(bytes: Option<u64>) -> String {
     const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
 
     let Some(size) = bytes else {
-        return "Desconocido".into();
+        return t!("size-unknown");
     };
     let val = size as f64;
     if val >= GIB {
@@ -419,44 +427,24 @@ pub fn format_size(bytes: Option<u64>) -> String {
     }
 }
 
-/// Traduce claves de `InfoField` del contrato a etiquetas amigables en español.
-pub fn translate_info_key(key: &str) -> &str {
-    match key {
-        "info.origin" => "Origen",
-        "info.version" => "Versión",
-        "info.latest" => "Última versión",
-        "info.installed" => "Versión instalada",
-        "info.votes" => "Votos (AUR)",
-        "info.popularity" => "Popularidad (AUR)",
-        "info.maintainer" => "Mantenedor",
-        "info.packager" => "Empaquetador",
-        "info.build_date" => "Fecha de compilación",
-        "info.depends" => "Dependencias",
-        "info.out_of_date" => "Desactualizado en AUR",
-        "info.ref" => "Referencia",
-        "info.commit" => "Commit",
-        "info.eol" => "Fin de soporte",
-        "info.component" => "Componente",
-        "info.installed_size" => "Tamaño instalado",
-        "info.distribution" => "Distribución",
-        "info.file" => "Archivo",
-        "info.update_source" => "Fuente de actualización",
-        "info.repository" => "Repositorio",
-        "info.branch" => "Rama",
-        "info.last_commit" => "Último commit",
-        "info.stars" => "Estrellas",
-        "info.archived" => "Archivado",
-        other => other,
+/// Traduce claves `info.*` del contrato mediante `ui.ftl` cambiando puntos y guiones bajos por guiones.
+pub fn translate_info_key(key: &str) -> String {
+    let fluent_id = key.replace(['.', '_'], "-");
+    let translated = gekko_i18n::tr(&fluent_id);
+    if translated == fluent_id {
+        key.to_owned()
+    } else {
+        translated
     }
 }
 
 /// Traduce una clave de `InfoField` teniendo en cuenta el contexto de la gem.
 /// En GitHub, `info.file` representa la ruta local del clon.
-pub fn translate_info_key_for_gem(gem: GemId, key: &str) -> &str {
-    match (gem, key) {
-        (GemId::Github, "info.file") => "Ruta del clon",
-        _ => translate_info_key(key),
+pub fn translate_info_key_for_gem(gem: GemId, key: &str) -> String {
+    if gem == GemId::Github && key == "info.file" {
+        return t!("info-file-github");
     }
+    translate_info_key(key)
 }
 
 /// Indica si esta gem ofrece historial de versiones por paquete.
@@ -475,10 +463,10 @@ pub fn is_imported_appimage(id: &PackageId) -> bool {
     id.gem == GemId::AppImage && id.origin.eq_ignore_ascii_case("imported")
 }
 
-/// Formatea el origen de AppImage (`imported` → `Importada`, `appimage` → `AppImage`).
+/// Formatea el origen de AppImage (`imported` → `Importada`/`Imported`, `appimage` → `AppImage`).
 pub fn format_appimage_origin(origin: &str) -> String {
     if origin.eq_ignore_ascii_case("imported") {
-        "Importada".into()
+        t!("origin-imported")
     } else if origin.eq_ignore_ascii_case("appimage") {
         "AppImage".into()
     } else {
@@ -496,16 +484,16 @@ pub fn format_github_origin(origin: &str) -> String {
 }
 
 /// Pista contextual para la barra de búsqueda según el modo y la gem seleccionada.
-pub fn search_placeholder_text(is_mock: bool, selected_gem: Option<GemId>) -> &'static str {
+pub fn search_placeholder_text(is_mock: bool, selected_gem: Option<GemId>) -> String {
     if is_mock {
-        return "Buscar paquetes por nombre o descripción…";
+        return t!("search-placeholder-mock");
     }
     match selected_gem {
-        Some(GemId::Github) => "Buscar en GitHub: escribe dueño/repo o gh:texto…",
-        Some(GemId::Arch) => "Buscar en repositorios oficiales y AUR (Enter o escribe 2+ letras)…",
-        None => "Buscar paquetes (para GitHub escribe dueño/repo o gh:texto)…",
+        Some(GemId::Github) => t!("search-placeholder-github"),
+        Some(GemId::Arch) => t!("search-placeholder-arch"),
+        None => t!("search-placeholder-all"),
         Some(GemId::Flatpak | GemId::Eopkg | GemId::AppImage) => {
-            "Buscar paquetes por nombre o descripción…"
+            t!("search-placeholder-generic")
         }
     }
 }
@@ -526,9 +514,9 @@ pub fn format_flatpak_origin(origin: &str) -> String {
 
     if let Some((scope, remote)) = origin.split_once('/') {
         let scope_label = match scope {
-            "system" => "sistema",
-            "user" => "usuario",
-            other => other,
+            "system" => t!("origin-scope-system"),
+            "user" => t!("origin-scope-user"),
+            other => other.to_string(),
         };
         format!("{} · {scope_label}", pretty_remote(remote))
     } else {
@@ -543,7 +531,7 @@ pub fn origin_badge_text(id: &PackageId) -> String {
         GemId::Arch => match id.origin.as_str() {
             "aur" => "AUR".into(),
             "local" => "local".into(),
-            repo => format!("repo: {repo}"),
+            repo => t!("origin-repo", repo = repo),
         },
         GemId::Flatpak => format_flatpak_origin(&id.origin),
         GemId::Eopkg => {
@@ -585,12 +573,12 @@ pub fn short_technical_id(pkg: &Package) -> Option<String> {
 }
 
 /// Etiqueta corta legible para `PackageKind`.
-pub fn kind_label(kind: PackageKind) -> &'static str {
+pub fn kind_label(kind: PackageKind) -> String {
     match kind {
-        PackageKind::App => "App",
-        PackageKind::Library => "Biblioteca",
-        PackageKind::Runtime => "Runtime",
-        PackageKind::Other => "Paquete",
+        PackageKind::App => t!("kind-app"),
+        PackageKind::Library => t!("kind-library"),
+        PackageKind::Runtime => t!("kind-runtime"),
+        PackageKind::Other => t!("kind-other"),
     }
 }
 
@@ -1284,8 +1272,13 @@ mod tests {
             "user/flathub",
             "org.mozilla.firefox//stable",
         );
-        assert_eq!(origin_badge_text(&sys_id), "Flathub · sistema");
-        assert_eq!(origin_badge_text(&user_id), "Flathub · usuario");
+        let sys_scope = t!("origin-scope-system");
+        let user_scope = t!("origin-scope-user");
+        assert_eq!(origin_badge_text(&sys_id), format!("Flathub · {sys_scope}"));
+        assert_eq!(
+            origin_badge_text(&user_id),
+            format!("Flathub · {user_scope}")
+        );
         assert_eq!(format_flatpak_origin("flathub"), "Flathub");
 
         let pkg_full = Package {
@@ -1321,12 +1314,15 @@ mod tests {
         assert!(!supports_package_history(GemId::Eopkg));
         assert!(supports_package_history(GemId::Arch));
         assert!(supports_package_history(GemId::Flatpak));
-        assert_eq!(translate_info_key("info.component"), "Componente");
+        assert_eq!(translate_info_key("info.component"), t!("info-component"));
         assert_eq!(
             translate_info_key("info.installed_size"),
-            "Tamaño instalado"
+            t!("info-installed-size")
         );
-        assert_eq!(translate_info_key("info.distribution"), "Distribución");
+        assert_eq!(
+            translate_info_key("info.distribution"),
+            t!("info-distribution")
+        );
     }
 
     #[test]
@@ -1366,16 +1362,16 @@ mod tests {
 
     #[test]
     fn appimage_origins_fields_history_and_unsupported_install() {
-        assert_eq!(translate_info_key("info.file"), "Archivo");
+        assert_eq!(translate_info_key("info.file"), t!("info-file"));
         assert_eq!(
             translate_info_key("info.update_source"),
-            "Fuente de actualización"
+            t!("info-update-source")
         );
 
         let std_id = PackageId::new(GemId::AppImage, "appimage", "localsend");
         let imp_id = PackageId::new(GemId::AppImage, "imported", "epic_games_launcher");
         assert_eq!(origin_badge_text(&std_id), "AppImage");
-        assert_eq!(origin_badge_text(&imp_id), "Importada");
+        assert_eq!(origin_badge_text(&imp_id), t!("origin-imported"));
         assert!(!is_imported_appimage(&std_id));
         assert!(is_imported_appimage(&imp_id));
         assert!(!supports_package_history(GemId::AppImage));
@@ -1397,27 +1393,53 @@ mod tests {
 
     #[test]
     fn github_fields_origin_history_and_search_hint() {
-        assert_eq!(translate_info_key("info.repository"), "Repositorio");
-        assert_eq!(translate_info_key("info.branch"), "Rama");
-        assert_eq!(translate_info_key("info.last_commit"), "Último commit");
-        assert_eq!(translate_info_key("info.stars"), "Estrellas");
-        assert_eq!(translate_info_key("info.archived"), "Archivado");
+        assert_eq!(translate_info_key("info.repository"), t!("info-repository"));
+        assert_eq!(translate_info_key("info.branch"), t!("info-branch"));
+        assert_eq!(
+            translate_info_key("info.last_commit"),
+            t!("info-last-commit")
+        );
+        assert_eq!(translate_info_key("info.stars"), t!("info-stars"));
+        assert_eq!(translate_info_key("info.archived"), t!("info-archived"));
         assert_eq!(
             translate_info_key_for_gem(GemId::Github, "info.file"),
-            "Ruta del clon"
+            t!("info-file-github")
         );
         assert_eq!(
             translate_info_key_for_gem(GemId::AppImage, "info.file"),
-            "Archivo"
+            t!("info-file")
+        );
+        assert_eq!(
+            translate_info_key("info.custom_future"),
+            "info.custom_future"
         );
 
         let gh_id = PackageId::new(GemId::Github, "github", "dylanaraps/pfetch");
         assert_eq!(origin_badge_text(&gh_id), "GitHub");
         assert!(!supports_package_history(GemId::Github));
 
-        assert!(search_placeholder_text(false, None).contains("dueño/repo o gh:texto"));
+        assert_eq!(
+            search_placeholder_text(false, None),
+            t!("search-placeholder-all")
+        );
+        assert_eq!(
+            search_placeholder_text(false, Some(GemId::Github)),
+            t!("search-placeholder-github")
+        );
+
+        let es = gekko_i18n::Localizer::new("es");
+        let en = gekko_i18n::Localizer::new("en");
+        assert_eq!(es.format("info-file-github", None), "Ruta del clon");
+        assert_eq!(en.format("info-file-github", None), "Clone path");
+        assert_eq!(es.format("origin-imported", None), "Importada");
+        assert_eq!(en.format("origin-imported", None), "Imported");
         assert!(
-            search_placeholder_text(false, Some(GemId::Github)).contains("dueño/repo o gh:texto")
+            es.format("search-placeholder-all", None)
+                .contains("dueño/repo o gh:texto")
+        );
+        assert!(
+            en.format("search-placeholder-all", None)
+                .contains("owner/repo or gh:text")
         );
     }
 }

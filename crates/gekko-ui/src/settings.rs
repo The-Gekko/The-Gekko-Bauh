@@ -5,13 +5,15 @@ use crate::state::{gems_to_config, normalize_locale_choice};
 use crate::theme::ThemeMode;
 use gekko_core::config::{Ui, Updates};
 use gekko_core::{Config, GemId};
+use gekko_i18n::t;
 use gtk4::prelude::*;
 use relm4::ComponentSender;
 use std::rc::Rc;
 
-const PRESET_LOCALES: [(&str, &str); 6] = [
+const PRESET_LOCALES: [(&str, &str); 7] = [
     ("es", "Español (es)"),
     ("en", "English (en)"),
+    ("ca", "Català (ca)"),
     ("pt", "Português (pt)"),
     ("fr", "Français (fr)"),
     ("de", "Deutsch (de)"),
@@ -34,8 +36,9 @@ pub fn build_settings_window(
     config: &Config,
     sender: Option<ComponentSender<GekkoApp>>,
 ) -> gtk4::Window {
+    let win_title = t!("settings-title");
     let mut builder = gtk4::Window::builder()
-        .title("Ajustes")
+        .title(&win_title)
         .modal(parent.is_some())
         .default_width(560)
         .resizable(true);
@@ -53,12 +56,10 @@ pub fn build_settings_window(
 
     // Cabecera
     let header = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
-    let title = gtk4::Label::new(Some("Ajustes de Gekko Bauh"));
+    let title = gtk4::Label::new(Some(&t!("settings-heading")));
     title.add_css_class("gekko-title");
     title.set_halign(gtk4::Align::Start);
-    let subtitle = gtk4::Label::new(Some(
-        "Se guardan en ~/.config/gekko-bauh/config.toml sin tocar el config.yml anterior.",
-    ));
+    let subtitle = gtk4::Label::new(Some(&t!("settings-subtitle")));
     subtitle.add_css_class("gekko-subtitle");
     subtitle.set_halign(gtk4::Align::Start);
     subtitle.set_wrap(true);
@@ -71,7 +72,7 @@ pub fn build_settings_window(
     let ui_card = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
     ui_card.add_css_class("gekko-card");
 
-    let ui_heading = gtk4::Label::new(Some("Apariencia e idioma"));
+    let ui_heading = gtk4::Label::new(Some(&t!("settings-section-appearance")));
     ui_heading.add_css_class("gekko-pkg-name");
     ui_heading.set_halign(gtk4::Align::Start);
     ui_card.append(&ui_heading);
@@ -81,16 +82,17 @@ pub fn build_settings_window(
     theme_row.set_valign(gtk4::Align::Center);
     let theme_lbl_box = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
     theme_lbl_box.set_hexpand(true);
-    let theme_lbl = gtk4::Label::new(Some("Tema de la interfaz"));
+    let theme_lbl = gtk4::Label::new(Some(&t!("settings-theme-label")));
     theme_lbl.set_halign(gtk4::Align::Start);
-    let theme_desc = gtk4::Label::new(Some("Matugen sigue los colores de GTK4 / sistema."));
+    let theme_desc = gtk4::Label::new(Some(&t!("settings-theme-desc")));
     theme_desc.add_css_class("gekko-subtitle");
     theme_desc.set_halign(gtk4::Align::Start);
     theme_lbl_box.append(&theme_lbl);
     theme_lbl_box.append(&theme_desc);
 
-    let theme_labels: Vec<&str> = ThemeMode::ALL.iter().map(|m| m.label()).collect();
-    let theme_dropdown = gtk4::DropDown::from_strings(&theme_labels);
+    let theme_labels: Vec<String> = ThemeMode::ALL.iter().map(|m| m.label()).collect();
+    let theme_label_refs: Vec<&str> = theme_labels.iter().map(String::as_str).collect();
+    let theme_dropdown = gtk4::DropDown::from_strings(&theme_label_refs);
     theme_dropdown.set_selected(ThemeMode::from_config_str(config.ui.theme.as_deref()).to_index());
     theme_row.append(&theme_lbl_box);
     theme_row.append(&theme_dropdown);
@@ -101,11 +103,13 @@ pub fn build_settings_window(
     locale_row.set_valign(gtk4::Align::Center);
     let locale_lbl_box = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
     locale_lbl_box.set_hexpand(true);
-    let locale_lbl = gtk4::Label::new(Some("Idioma (locale)"));
+    let locale_lbl = gtk4::Label::new(Some(&t!("settings-locale-label")));
     locale_lbl.set_halign(gtk4::Align::Start);
-    let locale_desc = gtk4::Label::new(Some("Sin valor usa el idioma configurado en el sistema."));
+    let locale_desc = gtk4::Label::new(Some(&t!("settings-locale-desc")));
     locale_desc.add_css_class("gekko-subtitle");
     locale_desc.set_halign(gtk4::Align::Start);
+    locale_desc.set_wrap(true);
+    locale_desc.set_xalign(0.0);
     locale_lbl_box.append(&locale_lbl);
     locale_lbl_box.append(&locale_desc);
 
@@ -126,20 +130,18 @@ pub fn build_settings_window(
 
     let gems_header = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     gems_header.set_valign(gtk4::Align::Center);
-    let gems_heading = gtk4::Label::new(Some("Fuentes de paquetes (gems)"));
+    let gems_heading = gtk4::Label::new(Some(&t!("settings-section-gems")));
     gems_heading.add_css_class("gekko-pkg-name");
     gems_heading.set_halign(gtk4::Align::Start);
     gems_heading.set_hexpand(true);
 
-    let mark_all_btn = gtk4::Button::with_label("Marcar todas");
+    let mark_all_btn = gtk4::Button::with_label(&t!("settings-mark-all"));
     mark_all_btn.add_css_class("gekko-btn");
     gems_header.append(&gems_heading);
     gems_header.append(&mark_all_btn);
     gems_card.append(&gems_header);
 
-    let gems_hint = gtk4::Label::new(Some(
-        "Si están todas marcadas se guarda sin filtro (todas las compatibles). Si cambian, se reconstruye el backend al guardar.",
-    ));
+    let gems_hint = gtk4::Label::new(Some(&t!("settings-gems-hint")));
     gems_hint.add_css_class("gekko-subtitle");
     gems_hint.set_halign(gtk4::Align::Start);
     gems_hint.set_wrap(true);
@@ -158,7 +160,8 @@ pub fn build_settings_window(
                 check.set_active(config.gem_enabled(gem));
                 row.append(&check);
 
-                let label = gtk4::Label::new(Some(gem_settings_label(gem)));
+                let gem_label = gem_settings_label(gem);
+                let label = gtk4::Label::new(Some(&gem_label));
                 label.set_halign(gtk4::Align::Start);
                 label.set_hexpand(true);
                 row.append(&label);
@@ -178,7 +181,7 @@ pub fn build_settings_window(
             .collect(),
     );
 
-    let gems_warning = gtk4::Label::new(Some("Selecciona al menos una fuente de paquetes."));
+    let gems_warning = gtk4::Label::new(Some(&t!("settings-gems-empty-warning")));
     gems_warning.add_css_class("gekko-banner-warning");
     gems_warning.set_halign(gtk4::Align::Fill);
     gems_warning.set_xalign(0.0);
@@ -191,7 +194,7 @@ pub fn build_settings_window(
     let updates_card = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
     updates_card.add_css_class("gekko-card");
 
-    let updates_heading = gtk4::Label::new(Some("Actualizaciones y bandeja"));
+    let updates_heading = gtk4::Label::new(Some(&t!("settings-section-updates")));
     updates_heading.add_css_class("gekko-pkg-name");
     updates_heading.set_halign(gtk4::Align::Start);
     updates_card.append(&updates_heading);
@@ -201,11 +204,9 @@ pub fn build_settings_window(
     interval_row.set_valign(gtk4::Align::Center);
     let interval_lbl_box = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
     interval_lbl_box.set_hexpand(true);
-    let interval_lbl = gtk4::Label::new(Some("Intervalo de revisión (minutos)"));
+    let interval_lbl = gtk4::Label::new(Some(&t!("settings-interval-label")));
     interval_lbl.set_halign(gtk4::Align::Start);
-    let interval_desc = gtk4::Label::new(Some(
-        "Frecuencia con la que la bandeja busca actualizaciones.",
-    ));
+    let interval_desc = gtk4::Label::new(Some(&t!("settings-interval-desc")));
     interval_desc.add_css_class("gekko-subtitle");
     interval_desc.set_halign(gtk4::Align::Start);
     interval_lbl_box.append(&interval_lbl);
@@ -224,10 +225,9 @@ pub fn build_settings_window(
     notify_row.set_valign(gtk4::Align::Center);
     let notify_lbl_box = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
     notify_lbl_box.set_hexpand(true);
-    let notify_lbl = gtk4::Label::new(Some("Notificaciones del escritorio"));
+    let notify_lbl = gtk4::Label::new(Some(&t!("settings-notifications-label")));
     notify_lbl.set_halign(gtk4::Align::Start);
-    let notify_desc =
-        gtk4::Label::new(Some("Muestra un aviso cuando haya actualizaciones nuevas."));
+    let notify_desc = gtk4::Label::new(Some(&t!("settings-notifications-desc")));
     notify_desc.add_css_class("gekko-subtitle");
     notify_desc.set_halign(gtk4::Align::Start);
     notify_lbl_box.append(&notify_lbl);
@@ -240,9 +240,7 @@ pub fn build_settings_window(
     notify_row.append(&notify_switch);
     updates_card.append(&notify_row);
 
-    let tray_note = gtk4::Label::new(Some(
-        "Nota: la bandeja (gekko-bauh-tray) lee la configuración al arrancar. Reiníciala para que tome los cambios de intervalo, notificaciones o fuentes.",
-    ));
+    let tray_note = gtk4::Label::new(Some(&t!("settings-tray-note")));
     tray_note.add_css_class("gekko-banner-info");
     tray_note.set_wrap(true);
     tray_note.set_xalign(0.0);
@@ -255,10 +253,10 @@ pub fn build_settings_window(
     actions.set_halign(gtk4::Align::End);
     actions.set_margin_top(4);
 
-    let cancel_btn = gtk4::Button::with_label("Cancelar");
+    let cancel_btn = gtk4::Button::with_label(&t!("confirm-cancel"));
     cancel_btn.add_css_class("gekko-btn");
 
-    let save_btn = gtk4::Button::with_label("Guardar");
+    let save_btn = gtk4::Button::with_label(&t!("settings-save"));
     save_btn.add_css_class("gekko-btn-primary");
 
     actions.append(&cancel_btn);
@@ -347,7 +345,7 @@ pub fn build_settings_window(
 
 fn build_locale_choices(current: Option<&str>) -> (Vec<Option<String>>, Vec<String>, u32) {
     let mut values: Vec<Option<String>> = vec![None];
-    let mut labels: Vec<String> = vec!["Automático (idioma del sistema)".into()];
+    let mut labels: Vec<String> = vec![t!("settings-locale-auto")];
 
     for (code, label) in PRESET_LOCALES {
         values.push(Some(code.to_owned()));
@@ -366,7 +364,7 @@ fn build_locale_choices(current: Option<&str>) -> (Vec<Option<String>>, Vec<Stri
             } else {
                 let pos = values.len() as u32;
                 values.push(Some(code.clone()));
-                labels.push(format!("Personalizado ({code})"));
+                labels.push(t!("settings-locale-custom", code = code.as_str()));
                 pos
             }
         }
@@ -375,12 +373,12 @@ fn build_locale_choices(current: Option<&str>) -> (Vec<Option<String>>, Vec<Stri
     (values, labels, selected)
 }
 
-fn gem_settings_label(gem: GemId) -> &'static str {
+fn gem_settings_label(gem: GemId) -> String {
     match gem {
-        GemId::Arch => "Arch Linux (pacman y AUR)",
-        GemId::Flatpak => "Flatpak (Flathub)",
-        GemId::Eopkg => "Solus (eopkg)",
-        GemId::AppImage => "AppImage",
-        GemId::Github => "GitHub Releases",
+        GemId::Arch => t!("settings-gem-arch"),
+        GemId::Flatpak => t!("settings-gem-flatpak"),
+        GemId::Eopkg => t!("settings-gem-eopkg"),
+        GemId::AppImage => t!("settings-gem-appimage"),
+        GemId::Github => t!("settings-gem-github"),
     }
 }

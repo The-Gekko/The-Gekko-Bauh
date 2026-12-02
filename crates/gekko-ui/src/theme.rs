@@ -3,6 +3,7 @@
 //! Lee declaraciones `@define-color` siguiendo `@import` relativos en el mismo orden de
 //! preferencia que la versión Python (`bauh/stylesheet.py`), sin depender de `libadwaita`.
 
+use gekko_i18n::t;
 use gtk4::CssProvider;
 use gtk4::gdk;
 use std::collections::{HashMap, HashSet};
@@ -30,11 +31,11 @@ pub enum ThemeMode {
 impl ThemeMode {
     pub const ALL: [ThemeMode; 3] = [ThemeMode::Matugen, ThemeMode::Aurora, ThemeMode::Light];
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            ThemeMode::Matugen => "Matugen / Sistema",
-            ThemeMode::Aurora => "Aurora (Oscuro)",
-            ThemeMode::Light => "Claro",
+            ThemeMode::Matugen => t!("theme-matugen"),
+            ThemeMode::Aurora => t!("theme-aurora"),
+            ThemeMode::Light => t!("theme-light"),
         }
     }
 
@@ -114,7 +115,7 @@ impl Palette {
             success: "#7EE787".into(),
             warning: "#E3B341".into(),
             error: "#FF7B72".into(),
-            source_label: "Aurora".into(),
+            source_label: t!("theme-source-aurora"),
         }
     }
 
@@ -134,7 +135,7 @@ impl Palette {
             success: "#1A7F37".into(),
             warning: "#9A6700".into(),
             error: "#CF222E".into(),
-            source_label: "Claro".into(),
+            source_label: t!("theme-source-light"),
         }
     }
 
@@ -219,17 +220,17 @@ pub fn resolve_palette(mode: ThemeMode) -> Palette {
 /// Busca archivos de color de Matugen y GTK4 en el sistema y construye la paleta dinámica.
 pub fn load_matugen_palette() -> Palette {
     let fallback = Palette::aurora();
-    let groups: [(&str, Vec<PathBuf>); 3] = [
+    let groups: [(String, Vec<PathBuf>); 3] = [
         (
-            "Matugen (gekko-bauh)",
+            t!("theme-source-matugen-user"),
             vec![expand_home("~/.config/gekko-bauh/matugen-colors.css")],
         ),
         (
-            "Matugen (caché GTK)",
+            t!("theme-source-matugen-cache"),
             vec![expand_home("~/.cache/matugen/colors-gtk.css")],
         ),
         (
-            "GTK4 del sistema",
+            t!("theme-source-gtk-system"),
             vec![
                 PathBuf::from("/etc/gtk-4.0/gtk.css"),
                 expand_home("~/.config/gtk-4.0/gtk.css"),
@@ -245,7 +246,7 @@ pub fn load_matugen_palette() -> Palette {
     }
 
     Palette {
-        source_label: "Matugen (respaldo Aurora)".into(),
+        source_label: t!("theme-source-matugen-fallback"),
         ..fallback
     }
 }
