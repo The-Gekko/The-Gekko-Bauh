@@ -22,8 +22,10 @@ que a su vez parte de [bauh](https://github.com/vinifmor/bauh) de Vinicius Morei
 ```sh
 git clone <este repositorio> gekko-bauh
 cd gekko-bauh/packaging/arch
-makepkg -si
+makepkg -sic
 ```
+
+(`-c` borra al terminar la copia de trabajo que `makepkg` deja en `packaging/arch/src/`.)
 
 El paquete (`gekko-bauh-git`) instala:
 

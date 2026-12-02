@@ -4,7 +4,7 @@
 # ─────────────────────────────────────────────────────────────────────────────
 #  gekko-bauh (Rust): paquete construido desde este mismo repositorio
 #
-#    cd packaging/arch && makepkg -si
+#    cd packaging/arch && makepkg -sic   (-c: no deja la copia de trabajo en src/)
 #
 #  Toma el último commit (no los cambios sin commitear) con git+file://, así que
 #  el PKGBUILD tiene que estar en packaging/arch de un clon del repo. Cuando el
