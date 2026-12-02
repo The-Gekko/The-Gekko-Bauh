@@ -17,17 +17,23 @@ inglés, español, francés, italiano y portugués).
 Hasta la versión 0.10.8 este proyecto fue una aplicación en Python + Qt (un fork de
 [bauh](https://github.com/vinifmor/bauh) de Vinicius Moreira). Desde la 0.11.0 está escrito en Rust.
 
-## Instalación (Arch Linux)
+## Instalación
 
 ```sh
-git clone https://github.com/The-Gekko/The-Gekko-Bauh.git
-cd The-Gekko-Bauh/packaging/arch
-makepkg -sic
+curl -fsSL https://raw.githubusercontent.com/The-Gekko/The-Gekko-Bauh/main/install.sh | bash
 ```
 
-(`-c` borra al terminar la copia de trabajo que `makepkg` deja en `packaging/arch/src/`.)
+- **Arch y derivadas:** construye e instala el paquete `gekko-bauh-git` con `makepkg` (pacman lo actualiza y
+  lo quita como cualquier otro). A mano: `cd packaging/aur/gekko-bauh-git && makepkg -sic`; la versión estable
+  desde la última etiqueta está en `packaging/aur/gekko-bauh`.
+- **Solus:** compila sin la parte de Arch (`--no-default-features`) e instala en `/usr/local`, con un manifiesto
+  para poder desinstalar.
+- Si encuentra la versión Python anterior (pipx), ofrece quitarla; la configuración se conserva.
 
-El paquete (`gekko-bauh-git`) instala:
+Desinstalar: `... | bash -s -- uninstall` (con `--purge` borra también configuración y caché). Opciones:
+`--yes`, `--autostart` (la bandeja arranca con la sesión), `--no-autostart`. Ver `./install.sh --help`.
+
+Lo que se instala (con el paquete, en `/usr`; en Solus, en `/usr/local`):
 
 | Archivo | Qué es |
 |---|---|

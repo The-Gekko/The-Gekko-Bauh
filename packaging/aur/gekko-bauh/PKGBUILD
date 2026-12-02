@@ -2,7 +2,7 @@
 # Contributor: Vinicius Moreira <vinicius_fmoreira@hotmail.com> (proyecto original «bauh»)
 
 # ─────────────────────────────────────────────────────────────────────────────
-#  gekko-bauh: paquete -git, construido desde la rama main de GitHub
+#  gekko-bauh: versión estable, construida desde la etiqueta v$pkgver de GitHub
 #
 #    makepkg -sic   (-c: no deja la copia de trabajo en src/)
 #
@@ -13,7 +13,7 @@
 #  comentarios, en español.
 # ─────────────────────────────────────────────────────────────────────────────
 
-pkgname=gekko-bauh-git
+pkgname=gekko-bauh
 _name=gekko-bauh
 pkgver=0.11.0
 pkgrel=1
@@ -37,37 +37,30 @@ optdepends=(
   'hyprpolkitagent: polkit agent for Hyprland and other bare compositors'
 )
 provides=("$_name")
-conflicts=("$_name")
+conflicts=("$_name-git")
 # El LTO de makepkg (-flto en CFLAGS) no aplica a Rust y rompe crates con código C;
 # el de Rust ya va en [profile.release]. Sin -debug: el release de Rust no deja símbolos que separar.
 options=('!lto' '!debug')
 
-source=("$_name::git+https://github.com/The-Gekko/The-Gekko-Bauh.git")
+source=("$_name-$pkgver.tar.gz::https://github.com/The-Gekko/The-Gekko-Bauh/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('SKIP')
 
-pkgver() {
-  cd "$_name"
-  local _ver
-  _ver="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
-  printf '%s.r%s.g%s' "$_ver" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
-}
-
 prepare() {
-  cd "$_name"
+  cd "The-Gekko-Bauh-$pkgver"
   export RUSTUP_TOOLCHAIN=stable
   # Todo lo de la red se baja aquí; build() y check() corren sin red.
   cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
 }
 
 build() {
-  cd "$_name"
+  cd "The-Gekko-Bauh-$pkgver"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
   cargo build --frozen --release --workspace --bins
 }
 
 check() {
-  cd "$_name"
+  cd "The-Gekko-Bauh-$pkgver"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
   # Las pruebas contra el sistema real están marcadas #[ignore]: aquí no corren.
@@ -75,28 +68,6 @@ check() {
 }
 
 package() {
-  cd "$_name"
-
-  install -Dm755 target/release/gekko-bauh     "$pkgdir/usr/bin/gekko-bauh"
-  install -Dm755 target/release/gekko-bauh-cli "$pkgdir/usr/bin/gekko-bauh-cli"
-  install -Dm755 target/release/gekko-bauh-tray "$pkgdir/usr/bin/gekko-bauh-tray"
-
-  # El helper root: D-Bus lo arranca al primer uso, nunca el usuario.
-  install -Dm755 target/release/gekko-bauh-helper "$pkgdir/usr/lib/$_name/gekko-bauh-helper"
-  install -Dm644 data/dbus/org.gekko.Bauh1.conf    "$pkgdir/usr/share/dbus-1/system.d/org.gekko.Bauh1.conf"
-  install -Dm644 data/dbus/org.gekko.Bauh1.service "$pkgdir/usr/share/dbus-1/system-services/org.gekko.Bauh1.service"
-  install -Dm644 data/polkit/org.gekko.bauh.policy "$pkgdir/usr/share/polkit-1/actions/org.gekko.bauh.policy"
-
-  # El .desktop se llama como el app id de GTK: así Wayland le asocia el icono a la ventana.
-  install -Dm644 data/org.gekko.bauh.desktop "$pkgdir/usr/share/applications/org.gekko.bauh.desktop"
-  local _size
-  for _size in 16 32 48 64 128 256 512; do
-    install -Dm644 "data/icons/gekko-bauh-$_size.png" \
-      "$pkgdir/usr/share/icons/hicolor/${_size}x${_size}/apps/gekko-bauh.png"
-  done
-  # El icono de la bandeja cuando hay actualizaciones (solo existe en 256: el tema lo escala).
-  install -Dm644 data/icons/gekko-bauh-update-256.png \
-    "$pkgdir/usr/share/icons/hicolor/256x256/apps/gekko-bauh-update.png"
-
-  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  cd "The-Gekko-Bauh-$pkgver"
+  bash packaging/install-files.sh "$pkgdir" /usr >/dev/null
 }
