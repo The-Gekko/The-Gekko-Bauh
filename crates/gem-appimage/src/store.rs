@@ -25,6 +25,11 @@ pub fn applications_dir() -> Option<PathBuf> {
     Some(home()?.join(".local/share/applications"))
 }
 
+/// Donde van los symlinks (`~/.local/bin`), como en la versión Python.
+pub fn bin_dir() -> Option<PathBuf> {
+    Some(home()?.join(".local/bin"))
+}
+
 /// `data.json`. Los campos que no se usan aquí se conservan al reescribirlo.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Record {

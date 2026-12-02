@@ -203,7 +203,7 @@ arch-aur-no-pkgbuild = { $name }: il repository dell'AUR non ha un PKGBUILD
 
 ## CLI
 
-cli-usage = uso: gekko-bauh-cli [--mock] <search TESTO | installed | updates | install [ORIGINE/]NOME | remove NOME | upgrade [NOME...] | history NOME | downgrade NOME VERSIONE>
+cli-usage = uso: gekko-bauh-cli [--mock] <search TESTO | installed | updates | install [ORIGINE/]NOME | remove NOME | upgrade [NOME...] | history NOME | downgrade NOME VERSIONE | install-file appimage FILE>
 cli-nothing-to-apply = non ci sono aggiornamenti da applicare
 cli-package-not-found = pacchetto non trovato: { $name }
 cli-continue = Continuare? [s/N]
@@ -224,3 +224,19 @@ helper-pacman-locked = pacman è occupato (esiste /var/lib/pacman/db.lck): atten
 helper-polkit-failed = polkit non ha risposto: { $error }
 helper-invalid-request = l'assistente ha rifiutato la richiesta: { $detail }
 helper-spawn-failed = impossibile eseguirlo: { $error }
+
+## Install from a file
+
+error-no-install-file = { $gem } non può installare da un file
+task-install-file = Installazione di { $file }
+
+## AppImage import
+
+appimage-not-appimage = { $file } non è una AppImage
+appimage-already-imported = c'è già una AppImage chiamata { $name }; rimuovila prima
+appimage-import-title = Importa { $name }
+appimage-import-body = { $file } ({ $size }) verrà copiato in { $dir } con il suo avviatore e la sua icona. Versione: { $version }. Il file originale resta dov'è.
+appimage-copying = Copia di { $file }
+appimage-extracting = Lettura dell'avviatore e dell'icona di { $name }
+appimage-no-launcher = { $file } non ha un .desktop: è stato creato un avviatore di base
+appimage-imported = { $name } importata

@@ -210,7 +210,7 @@ value-yes = yes
 
 ## CLI
 
-cli-usage = usage: gekko-bauh-cli [--mock] <search TEXT | installed | updates | install [ORIGIN/]NAME | remove NAME | upgrade [NAME...] | history NAME | downgrade NAME VERSION>
+cli-usage = usage: gekko-bauh-cli [--mock] <search TEXT | installed | updates | install [ORIGIN/]NAME | remove NAME | upgrade [NAME...] | history NAME | downgrade NAME VERSION | install-file appimage FILE>
 cli-nothing-to-apply = there are no updates to apply
 cli-package-not-found = package not found: { $name }
 cli-continue = Continue? [y/N]
@@ -222,3 +222,19 @@ helper-pacman-locked = pacman is busy (/var/lib/pacman/db.lck exists): wait for 
 helper-polkit-failed = polkit did not respond: { $error }
 helper-invalid-request = the helper rejected the request: { $detail }
 helper-spawn-failed = could not run it: { $error }
+
+## Install from a file
+
+error-no-install-file = { $gem } cannot install from a file
+task-install-file = Installing { $file }
+
+## AppImage import
+
+appimage-not-appimage = { $file } is not an AppImage
+appimage-already-imported = there is already an AppImage called { $name }; remove it first
+appimage-import-title = Import { $name }
+appimage-import-body = { $file } ({ $size }) will be copied to { $dir } with its launcher and icon. Version: { $version }. The original file stays where it is.
+appimage-copying = Copying { $file }
+appimage-extracting = Reading the launcher and icon of { $name }
+appimage-no-launcher = { $file } has no .desktop: a basic launcher was created
+appimage-imported = { $name } imported

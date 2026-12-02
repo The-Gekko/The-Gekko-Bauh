@@ -85,6 +85,15 @@ async fn main() -> ExitCode {
             }),
             None => not_found(name),
         },
+        [cmd, gem, file] if cmd == "install-file" => {
+            match gekko_core::GemId::ALL
+                .into_iter()
+                .find(|g| g.as_str() == gem)
+            {
+                Some(gem) => backend.install_file(gem, file.into()).await,
+                None => not_found(gem),
+            }
+        }
         [cmd, name, version] if cmd == "downgrade" => match find(&backend, name).await {
             Some(id) => backend.downgrade(id, version.clone()).await,
             None => not_found(name),

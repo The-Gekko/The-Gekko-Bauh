@@ -249,6 +249,19 @@ impl Backend {
         self.gem(id.gem)?.set_ignore_updates(id, ignore).await
     }
 
+    /// Instala desde un archivo local con la gem `gem` (hoy, `.AppImage` con `GemId::AppImage`).
+    pub async fn install_file(&self, gem: GemId, path: std::path::PathBuf) -> Result<()> {
+        let gem = self.gem(gem)?;
+        let file = path
+            .file_name()
+            .map(|f| f.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        self.run_task(t!("task-install-file", file = file), |ctx| async move {
+            gem.install_file(&path, &ctx).await
+        })
+        .await
+    }
+
     /// Instala `version` (una de las que devuelve `history`) en lugar de la actual.
     pub async fn downgrade(&self, id: PackageId, version: String) -> Result<()> {
         let gem = self.gem(id.gem)?;

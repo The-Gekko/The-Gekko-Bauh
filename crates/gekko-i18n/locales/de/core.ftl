@@ -203,7 +203,7 @@ arch-aur-no-pkgbuild = { $name }: das AUR-Repository hat kein PKGBUILD
 
 ## CLI
 
-cli-usage = Aufruf: gekko-bauh-cli [--mock] <search TEXT | installed | updates | install [HERKUNFT/]NAME | remove NAME | upgrade [NAME...] | history NAME | downgrade NAME VERSION>
+cli-usage = Aufruf: gekko-bauh-cli [--mock] <search TEXT | installed | updates | install [HERKUNFT/]NAME | remove NAME | upgrade [NAME...] | history NAME | downgrade NAME VERSION | install-file appimage FILE>
 cli-nothing-to-apply = es gibt keine Aktualisierungen anzuwenden
 cli-package-not-found = Paket nicht gefunden: { $name }
 cli-continue = Fortfahren? [j/N]
@@ -224,3 +224,19 @@ helper-pacman-locked = pacman ist beschäftigt (/var/lib/pacman/db.lck existiert
 helper-polkit-failed = polkit hat nicht geantwortet: { $error }
 helper-invalid-request = der Helfer hat die Anfrage abgelehnt: { $detail }
 helper-spawn-failed = konnte nicht ausgeführt werden: { $error }
+
+## Install from a file
+
+error-no-install-file = { $gem } kann nicht aus einer Datei installieren
+task-install-file = { $file } wird installiert
+
+## AppImage import
+
+appimage-not-appimage = { $file } ist keine AppImage
+appimage-already-imported = es gibt bereits eine AppImage namens { $name }; entferne sie zuerst
+appimage-import-title = { $name } importieren
+appimage-import-body = { $file } ({ $size }) wird mit Starter und Symbol nach { $dir } kopiert. Version: { $version }. Die Originaldatei bleibt, wo sie ist.
+appimage-copying = { $file } wird kopiert
+appimage-extracting = Starter und Symbol von { $name } werden gelesen
+appimage-no-launcher = { $file } enthält keine .desktop-Datei: es wurde ein einfacher Starter erstellt
+appimage-imported = { $name } importiert

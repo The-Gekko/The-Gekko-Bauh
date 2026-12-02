@@ -203,7 +203,7 @@ arch-aur-no-pkgbuild = { $name }: o repositório do AUR não tem PKGBUILD
 
 ## CLI
 
-cli-usage = uso: gekko-bauh-cli [--mock] <search TEXTO | installed | updates | install [ORIGEM/]NOME | remove NOME | upgrade [NOME...] | history NOME | downgrade NOME VERSÃO>
+cli-usage = uso: gekko-bauh-cli [--mock] <search TEXTO | installed | updates | install [ORIGEM/]NOME | remove NOME | upgrade [NOME...] | history NOME | downgrade NOME VERSÃO | install-file appimage FILE>
 cli-nothing-to-apply = não há atualizações para aplicar
 cli-package-not-found = pacote não encontrado: { $name }
 cli-continue = Continuar? [s/N]
@@ -224,3 +224,19 @@ helper-pacman-locked = o pacman está ocupado (/var/lib/pacman/db.lck existe): e
 helper-polkit-failed = o polkit não respondeu: { $error }
 helper-invalid-request = o auxiliar recusou o pedido: { $detail }
 helper-spawn-failed = não foi possível executar: { $error }
+
+## Install from a file
+
+error-no-install-file = { $gem } não pode instalar a partir de um arquivo
+task-install-file = Instalando { $file }
+
+## AppImage import
+
+appimage-not-appimage = { $file } não é uma AppImage
+appimage-already-imported = já existe uma AppImage chamada { $name }; remova-a primeiro
+appimage-import-title = Importar { $name }
+appimage-import-body = { $file } ({ $size }) será copiado para { $dir } com seu lançador e ícone. Versão: { $version }. O arquivo original fica onde está.
+appimage-copying = Copiando { $file }
+appimage-extracting = Lendo o lançador e o ícone de { $name }
+appimage-no-launcher = { $file } não traz .desktop: foi criado um lançador básico
+appimage-imported = { $name } importada

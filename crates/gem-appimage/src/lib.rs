@@ -15,6 +15,7 @@
 
 mod elf;
 mod ignored;
+mod import;
 mod remote;
 mod store;
 mod update;
@@ -294,6 +295,211 @@ async fn upgrade_one(installed: store::Installed, ctx: &TaskContext) -> Result<(
     Ok(())
 }
 
+/// Sin límite razonable, un «icono» podría ser cualquier cosa: los de verdad pesan unos KB.
+const MAX_ICON_BYTES: u64 = 4 * 1024 * 1024;
+
+fn human_size(bytes: u64) -> String {
+    format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+}
+
+/// Saca el icono de lo extraído en `work`: `.DirIcon` (a menudo un symlink al PNG/SVG de verdad, que
+/// hay que extraer aparte) o, si no hay, `<Icon=>.png|svg` del `.desktop`.
+async fn extract_icon(file: &Path, work: &Path, desktop_icon: Option<&str>) -> Option<Vec<u8>> {
+    let squash = work.join("squashfs-root");
+    let mut candidates: Vec<String> = Vec::new();
+    if import::extract(file, ".DirIcon", work).await {
+        let dir_icon = squash.join(".DirIcon");
+        match std::fs::read_link(&dir_icon) {
+            Ok(target) => {
+                candidates.push(target.to_string_lossy().trim_start_matches("./").to_owned())
+            }
+            Err(_) => candidates.push(".DirIcon".into()),
+        }
+    }
+    if let Some(name) = desktop_icon.filter(|n| !n.contains('/')) {
+        candidates.push(format!("{name}.png"));
+        candidates.push(format!("{name}.svg"));
+    }
+    for candidate in candidates {
+        if candidate.contains("..") || candidate.starts_with('/') {
+            continue;
+        }
+        let path = squash.join(&candidate);
+        if !path.is_file() && !import::extract(file, &candidate, work).await {
+            continue;
+        }
+        let Ok(meta) = std::fs::metadata(&path) else {
+            continue;
+        };
+        if meta.is_file()
+            && meta.len() <= MAX_ICON_BYTES
+            && let Ok(bytes) = std::fs::read(&path)
+            && import::icon_extension(&bytes).is_some()
+        {
+            return Some(bytes);
+        }
+    }
+    None
+}
+
+/// Importa `path`: copia, lanzador, icono, symlink y `data.json` (ver `import.rs`).
+async fn import_file(path: &Path, ctx: &TaskContext) -> Result<()> {
+    let not_appimage = || {
+        Error::Other(gekko_i18n::t!(
+            "appimage-not-appimage",
+            file = path.display().to_string()
+        ))
+    };
+    let meta = std::fs::metadata(path).map_err(|err| io_err(path, err))?;
+    if !meta.is_file() {
+        return Err(not_appimage());
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|f| f.to_str())
+        .ok_or_else(not_appimage)?
+        .to_owned();
+    let guess = import::guess_from_file_name(&file_name).ok_or_else(not_appimage)?;
+    let mut magic = [0u8; 4];
+    std::io::Read::read_exact(
+        &mut std::fs::File::open(path).map_err(|err| io_err(path, err))?,
+        &mut magic,
+    )
+    .map_err(|_| not_appimage())?;
+    if &magic != b"\x7fELF" {
+        return Err(not_appimage());
+    }
+
+    let root = root()?;
+    let apps = apps_dir()?;
+    let key = clean_name(&guess.name);
+    if !store::valid_key(&key) {
+        return Err(not_appimage());
+    }
+    let mut record = store::Record {
+        name: guess.name.clone(),
+        version: guess.version.clone(),
+        imported: true,
+        ..store::Record::default()
+    };
+    let entry_path = store::desktop_entry_path(&apps, &record);
+    if entry_path.exists() {
+        return Err(Error::Other(gekko_i18n::t!(
+            "appimage-already-imported",
+            name = guess.name.as_str()
+        )));
+    }
+    let dir = import::unique_dir(&root, &key);
+
+    let answer = ctx
+        .confirm(
+            gekko_i18n::t!("appimage-import-title", name = guess.name.as_str()),
+            gekko_i18n::t!(
+                "appimage-import-body",
+                file = file_name.as_str(),
+                size = human_size(meta.len()),
+                dir = dir.display().to_string(),
+                version = guess.version.clone().unwrap_or_else(|| "-".into())
+            ),
+            Vec::new(),
+            false,
+        )
+        .await?;
+    if !answer.accepted {
+        return Err(Error::Cancelled);
+    }
+
+    std::fs::create_dir_all(&dir).map_err(|err| io_err(&dir, err))?;
+    let result = async {
+        let installed_file = dir.join(&file_name);
+        ctx.substatus(gekko_i18n::t!(
+            "appimage-copying",
+            file = file_name.as_str()
+        ));
+        tokio::fs::copy(path, &installed_file)
+            .await
+            .map_err(|err| io_err(&installed_file, err))?;
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&installed_file, std::fs::Permissions::from_mode(0o755))
+                .map_err(|err| io_err(&installed_file, err))?;
+        }
+
+        ctx.substatus(gekko_i18n::t!(
+            "appimage-extracting",
+            name = guess.name.as_str()
+        ));
+        let work = dir.join(".extract");
+        std::fs::create_dir_all(&work).map_err(|err| io_err(&work, err))?;
+        import::extract(&installed_file, "*.desktop", &work).await;
+        let desktop_text = import::top_level_desktop(&work.join("squashfs-root"))
+            .and_then(|p| std::fs::read_to_string(p).ok());
+        let desktop_icon = desktop_text.as_deref().and_then(|text| {
+            text.lines()
+                .find_map(|l| l.trim().strip_prefix("Icon=").map(|v| v.trim().to_owned()))
+        });
+        let icon_bytes = extract_icon(&installed_file, &work, desktop_icon.as_deref()).await;
+        let _ = std::fs::remove_dir_all(&work);
+
+        let icon_path = match icon_bytes {
+            Some(bytes) => {
+                let ext = import::icon_extension(&bytes).unwrap_or("png");
+                let icon = dir.join(format!("logo.{ext}"));
+                std::fs::write(&icon, bytes).map_err(|err| io_err(&icon, err))?;
+                Some(icon)
+            }
+            None => None,
+        };
+        let entry = match &desktop_text {
+            Some(text) => {
+                import::rewrite_desktop_entry(text, &installed_file, icon_path.as_deref())
+            }
+            None => {
+                ctx.log(gekko_i18n::t!(
+                    "appimage-no-launcher",
+                    file = file_name.as_str()
+                ));
+                import::minimal_desktop_entry(&guess.name, &installed_file, icon_path.as_deref())
+            }
+        };
+        std::fs::create_dir_all(&apps).map_err(|err| io_err(&apps, err))?;
+        std::fs::write(&entry_path, entry).map_err(|err| io_err(&entry_path, err))?;
+
+        let dir_key = dir
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or(key.clone());
+        if let Some(bin) = store::bin_dir()
+            && std::fs::create_dir_all(&bin).is_ok()
+            && let Some(link) = import::free_link_name(&dir_key, &bin)
+            && std::os::unix::fs::symlink(&installed_file, &link).is_ok()
+        {
+            record.symlink = Some(link.to_string_lossy().into_owned());
+        }
+        record.icon_path = icon_path.map(|p| p.to_string_lossy().into_owned());
+        record
+            .extra
+            .insert("categories".into(), serde_json::json!(["Imported"]));
+        record.extra.insert(
+            "install_dir".into(),
+            serde_json::Value::String(dir.to_string_lossy().into_owned()),
+        );
+        store::write_record(&dir, &record).map_err(|err| io_err(&dir, err))?;
+        ctx.log(gekko_i18n::t!(
+            "appimage-imported",
+            name = guess.name.as_str()
+        ));
+        Ok(())
+    }
+    .await;
+    if result.is_err() {
+        // Nada a medias: ni el directorio ni el lanzador.
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_file(&entry_path);
+    }
+    result
+}
+
 #[async_trait]
 impl Gem for AppImageGem {
     fn id(&self) -> GemId {
@@ -457,6 +663,10 @@ impl Gem for AppImageGem {
 
     async fn history(&self, _id: &PackageId) -> Result<Vec<HistoryEntry>> {
         Ok(Vec::new())
+    }
+
+    async fn install_file(&self, path: &Path, ctx: &TaskContext) -> Result<()> {
+        import_file(path, ctx).await
     }
 
     async fn set_ignore_updates(&self, id: &PackageId, ignore: bool) -> Result<()> {

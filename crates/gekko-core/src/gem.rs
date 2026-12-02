@@ -237,6 +237,16 @@ pub trait Gem: Send + Sync {
         )))
     }
 
+    /// Instala desde un archivo que eligió el usuario (una `.AppImage`). La ruta viene de la UI: la
+    /// gem la valida.
+    async fn install_file(&self, path: &std::path::Path, ctx: &TaskContext) -> Result<()> {
+        let _ = (path, ctx);
+        Err(Error::Unsupported(t!(
+            "error-no-install-file",
+            gem = self.id().to_string()
+        )))
+    }
+
     /// Instala una versión anterior, de las que devuelve `history`.
     async fn downgrade(&self, id: &PackageId, version: &str, ctx: &TaskContext) -> Result<()> {
         let _ = (id, version, ctx);

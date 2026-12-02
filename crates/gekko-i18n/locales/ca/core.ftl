@@ -203,7 +203,7 @@ arch-aur-no-pkgbuild = { $name }: el repositori de l'AUR no té PKGBUILD
 
 ## CLI
 
-cli-usage = ús: gekko-bauh-cli [--mock] <search TEXT | installed | updates | install [ORIGEN/]NOM | remove NOM | upgrade [NOM...] | history NOM | downgrade NOM VERSIÓ>
+cli-usage = ús: gekko-bauh-cli [--mock] <search TEXT | installed | updates | install [ORIGEN/]NOM | remove NOM | upgrade [NOM...] | history NOM | downgrade NOM VERSIÓ | install-file appimage FILE>
 cli-nothing-to-apply = no hi ha actualitzacions per aplicar
 cli-package-not-found = no s'ha trobat el paquet { $name }
 cli-continue = Continuar? [s/N]
@@ -224,3 +224,19 @@ helper-pacman-locked = pacman està ocupat (existeix /var/lib/pacman/db.lck): es
 helper-polkit-failed = polkit no ha respost: { $error }
 helper-invalid-request = l'ajudant ha rebutjat la petició: { $detail }
 helper-spawn-failed = no s'ha pogut executar: { $error }
+
+## Install from a file
+
+error-no-install-file = { $gem } no pot instal·lar des d'un fitxer
+task-install-file = Instal·lant { $file }
+
+## AppImage import
+
+appimage-not-appimage = { $file } no és una AppImage
+appimage-already-imported = ja hi ha una AppImage anomenada { $name }; treu-la primer
+appimage-import-title = Importa { $name }
+appimage-import-body = Es copiarà { $file } ({ $size }) a { $dir } amb el seu llançador i icona. Versió: { $version }. El fitxer original es queda on és.
+appimage-copying = Copiant { $file }
+appimage-extracting = Llegint el llançador i la icona de { $name }
+appimage-no-launcher = { $file } no porta .desktop: s'ha creat un llançador bàsic
+appimage-imported = { $name } importada
