@@ -30,8 +30,11 @@ pub enum UpdateInfo {
     },
 }
 
-fn valid_github_token(s: &str) -> bool {
+pub fn valid_github_token(s: &str) -> bool {
+    // `.` y `..` pasan el filtro de caracteres, pero en una URL suben de nivel.
     !s.is_empty()
+        && s != "."
+        && s != ".."
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
@@ -125,7 +128,7 @@ pub struct Release {
     pub assets: Vec<Asset>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Asset {
     pub name: String,
     pub browser_download_url: String,

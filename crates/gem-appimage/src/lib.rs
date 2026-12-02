@@ -13,6 +13,7 @@
 //!
 //! Todo es del usuario: no hace falta root.
 
+mod catalog;
 mod elf;
 mod ignored;
 mod import;
@@ -35,12 +36,135 @@ pub const ORIGIN: &str = "appimage";
 /// Importada a mano desde un archivo.
 pub const ORIGIN_IMPORTED: &str = "imported";
 
+/// Del catálogo de AppImageHub.
+pub const ORIGIN_CATALOG: &str = "appimagehub";
+/// El catálogo ya leído se reusa este tiempo dentro del mismo proceso (en disco dura un día).
+const CATALOG_MEMORY_TTL: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+/// Resultados del catálogo por búsqueda, si la UI no pide un límite.
+const CATALOG_SEARCH_LIMIT: usize = 50;
+
+type CatalogCache = Option<(std::time::Instant, std::sync::Arc<Vec<catalog::Item>>)>;
+
 #[derive(Debug, Default)]
-pub struct AppImageGem;
+pub struct AppImageGem {
+    catalog: tokio::sync::Mutex<CatalogCache>,
+}
 
 impl AppImageGem {
     pub fn new() -> Self {
-        Self
+        Self::default()
+    }
+
+    async fn catalog(&self) -> Result<std::sync::Arc<Vec<catalog::Item>>> {
+        let mut cache = self.catalog.lock().await;
+        if let Some((at, items)) = cache.as_ref()
+            && at.elapsed() < CATALOG_MEMORY_TTL
+        {
+            return Ok(items.clone());
+        }
+        let path = remote::cache_dir().join("feed.json");
+        let items = blocking(move || {
+            catalog::load(&path, catalog::FEED_TTL)
+                .map_err(|err| Error::Other(gekko_i18n::t!("appimage-catalog-failed", error = err)))
+        })
+        .await?;
+        let items = std::sync::Arc::new(items);
+        *cache = Some((std::time::Instant::now(), items.clone()));
+        Ok(items)
+    }
+
+    async fn catalog_item(&self, name: &str) -> Result<catalog::Item> {
+        self.catalog()
+            .await?
+            .iter()
+            .find(|item| item.name == name)
+            .cloned()
+            .ok_or_else(|| Error::Other(gekko_i18n::t!("appimage-not-in-catalog", name = name)))
+    }
+
+    /// Baja la AppImage de `item` del último release de su repo y la deja integrada.
+    async fn install_from_catalog(&self, item: catalog::Item, ctx: &TaskContext) -> Result<()> {
+        let (owner, repo) = item
+            .github()
+            .map(|(o, r)| (o.to_owned(), r.to_owned()))
+            .ok_or_else(|| {
+                Error::Other(gekko_i18n::t!(
+                    "appimage-not-in-catalog",
+                    name = item.name.as_str()
+                ))
+            })?;
+        let key = clean_name(&item.name);
+        if !store::valid_key(&key) {
+            return Err(Error::Other(gekko_i18n::t!(
+                "appimage-not-in-catalog",
+                name = item.name.as_str()
+            )));
+        }
+        let (root, apps) = (root()?, apps_dir()?);
+        let mut record = store::Record {
+            name: item.name.clone(),
+            description: item.description.clone(),
+            license: item.license.clone(),
+            repository: Some(format!("https://github.com/{owner}/{repo}")),
+            ..store::Record::default()
+        };
+        let entry_path = store::desktop_entry_path(&apps, &record);
+        if entry_path.exists() {
+            return Err(Error::Other(gekko_i18n::t!(
+                "appimage-already-imported",
+                name = item.name.as_str()
+            )));
+        }
+
+        ctx.substatus(gekko_i18n::t!(
+            "appimage-checking-published",
+            name = item.name.as_str()
+        ));
+        let published = {
+            let (owner, repo) = (owner.clone(), repo.clone());
+            blocking(move || {
+                remote::latest_appimage(&owner, &repo, std::env::consts::ARCH).map_err(Error::Other)
+            })
+            .await?
+        };
+        let file_name = new_file_name(&published).ok_or_else(|| {
+            Error::Other(gekko_i18n::t!(
+                "appimage-invalid-file-name",
+                name = item.name.as_str()
+            ))
+        })?;
+        let dir = import::unique_dir(&root, &key);
+        std::fs::create_dir_all(&dir).map_err(|err| io_err(&dir, err))?;
+        let result = async {
+            let part = dir.join(format!(".{file_name}.part"));
+            ctx.substatus(gekko_i18n::t!(
+                "appimage-downloading",
+                file = file_name.as_str()
+            ));
+            ctx.log(gekko_i18n::t!(
+                "appimage-downloading-url",
+                url = published.download_url.as_str()
+            ));
+            download(&published.download_url, &part, ctx).await?;
+            verify_download(&part, &file_name, published.sha1.as_deref(), ctx).await?;
+            let file = dir.join(&file_name);
+            std::fs::rename(&part, &file).map_err(|err| io_err(&file, err))?;
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))
+                    .map_err(|err| io_err(&file, err))?;
+            }
+            record.version = Some(published.version.clone());
+            record.url_download = Some(published.download_url.clone());
+            let categories = item.category_names();
+            integrate(&dir, &file, record, &categories, &entry_path, &apps, ctx).await
+        }
+        .await;
+        if result.is_err() {
+            let _ = std::fs::remove_dir_all(&dir);
+            let _ = std::fs::remove_file(&entry_path);
+        }
+        result
     }
 }
 
@@ -130,6 +254,20 @@ fn is_outdated(published: &remote::Published, file: &Path) -> std::io::Result<bo
     }
 }
 
+fn catalog_package(item: &catalog::Item) -> Package {
+    Package {
+        id: PackageId::new(GemId::AppImage, ORIGIN_CATALOG, item.name.clone()),
+        display_name: item.name.clone(),
+        summary: item.description.clone(),
+        kind: PackageKind::App,
+        installed_version: None,
+        latest_version: None,
+        icon: None,
+        installed_size: None,
+        ignored_updates: false,
+    }
+}
+
 fn field(key: &str, value: impl Into<String>) -> InfoField {
     InfoField {
         key: key.into(),
@@ -193,6 +331,32 @@ async fn download(url: &str, dest: &Path, ctx: &TaskContext) -> Result<()> {
     }
 }
 
+/// Comprueba la descarga contra el SHA-1 publicado (si lo hay); si no coincide, la borra.
+async fn verify_download(
+    part: &Path,
+    file_name: &str,
+    expected: Option<&str>,
+    ctx: &TaskContext,
+) -> Result<()> {
+    let Some(expected) = expected else {
+        ctx.log(gekko_i18n::t!("appimage-no-sha1", file = file_name));
+        return Ok(());
+    };
+    ctx.substatus(gekko_i18n::t!("appimage-verifying", file = file_name));
+    let downloaded = {
+        let part = part.to_path_buf();
+        blocking(move || remote::sha1_file(&part).map_err(|err| io_err(&part, err))).await?
+    };
+    if downloaded != expected {
+        let _ = std::fs::remove_file(part);
+        return Err(Error::Other(gekko_i18n::t!(
+            "appimage-sha1-mismatch",
+            file = file_name
+        )));
+    }
+    Ok(())
+}
+
 /// Descarga la versión publicada, la comprueba y reemplaza la instalada.
 async fn upgrade_one(installed: store::Installed, ctx: &TaskContext) -> Result<()> {
     let name = installed.record.name.clone();
@@ -247,29 +411,7 @@ async fn upgrade_one(installed: store::Installed, ctx: &TaskContext) -> Result<(
         return Err(err);
     }
 
-    match &published.sha1 {
-        Some(expected) => {
-            ctx.substatus(gekko_i18n::t!(
-                "appimage-verifying",
-                file = file_name.as_str()
-            ));
-            let downloaded = {
-                let part = part.clone();
-                blocking(move || remote::sha1_file(&part).map_err(|err| io_err(&part, err))).await?
-            };
-            if downloaded != *expected {
-                let _ = std::fs::remove_file(&part);
-                return Err(Error::Other(gekko_i18n::t!(
-                    "appimage-sha1-mismatch",
-                    file = file_name.as_str()
-                )));
-            }
-        }
-        None => ctx.log(gekko_i18n::t!(
-            "appimage-no-sha1",
-            file = file_name.as_str()
-        )),
-    }
+    verify_download(&part, &file_name, published.sha1.as_deref(), ctx).await?;
 
     let new_file = installed.dir.join(&file_name);
     let apps = apps_dir()?;
@@ -342,6 +484,80 @@ async fn extract_icon(file: &Path, work: &Path, desktop_icon: Option<&str>) -> O
     None
 }
 
+/// Deja integrada una AppImage que ya está en `dir`: icono y `.desktop` sacados de su interior,
+/// lanzador, symlink y `data.json`. Lo usan la importación y la instalación desde el catálogo.
+async fn integrate(
+    dir: &Path,
+    installed_file: &Path,
+    mut record: store::Record,
+    categories: &[&str],
+    entry_path: &Path,
+    apps: &Path,
+    ctx: &TaskContext,
+) -> Result<()> {
+    let file_name = installed_file
+        .file_name()
+        .map(|f| f.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let file_name = file_name.as_str();
+    ctx.substatus(gekko_i18n::t!(
+        "appimage-extracting",
+        name = record.name.as_str()
+    ));
+    let work = dir.join(".extract");
+    std::fs::create_dir_all(&work).map_err(|err| io_err(&work, err))?;
+    import::extract(installed_file, "*.desktop", &work).await;
+    let desktop_text = import::top_level_desktop(&work.join("squashfs-root"))
+        .and_then(|p| std::fs::read_to_string(p).ok());
+    let desktop_icon = desktop_text.as_deref().and_then(|text| {
+        text.lines()
+            .find_map(|l| l.trim().strip_prefix("Icon=").map(|v| v.trim().to_owned()))
+    });
+    let icon_bytes = extract_icon(installed_file, &work, desktop_icon.as_deref()).await;
+    let _ = std::fs::remove_dir_all(&work);
+
+    let icon_path = match icon_bytes {
+        Some(bytes) => {
+            let ext = import::icon_extension(&bytes).unwrap_or("png");
+            let icon = dir.join(format!("logo.{ext}"));
+            std::fs::write(&icon, bytes).map_err(|err| io_err(&icon, err))?;
+            Some(icon)
+        }
+        None => None,
+    };
+    let entry = match &desktop_text {
+        Some(text) => import::rewrite_desktop_entry(text, installed_file, icon_path.as_deref()),
+        None => {
+            ctx.log(gekko_i18n::t!("appimage-no-launcher", file = file_name));
+            import::minimal_desktop_entry(&record.name, installed_file, icon_path.as_deref())
+        }
+    };
+    std::fs::create_dir_all(apps).map_err(|err| io_err(apps, err))?;
+    std::fs::write(entry_path, entry).map_err(|err| io_err(entry_path, err))?;
+
+    let dir_key = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if let Some(bin) = store::bin_dir()
+        && std::fs::create_dir_all(&bin).is_ok()
+        && let Some(link) = import::free_link_name(&dir_key, &bin)
+        && std::os::unix::fs::symlink(installed_file, &link).is_ok()
+    {
+        record.symlink = Some(link.to_string_lossy().into_owned());
+    }
+    record.icon_path = icon_path.map(|p| p.to_string_lossy().into_owned());
+    record
+        .extra
+        .insert("categories".into(), serde_json::json!(categories));
+    record.extra.insert(
+        "install_dir".into(),
+        serde_json::Value::String(dir.to_string_lossy().into_owned()),
+    );
+    store::write_record(dir, &record).map_err(|err| io_err(dir, err))?;
+    Ok(())
+}
+
 /// Importa `path`: copia, lanzador, icono, symlink y `data.json` (ver `import.rs`).
 async fn import_file(path: &Path, ctx: &TaskContext) -> Result<()> {
     let not_appimage = || {
@@ -376,7 +592,7 @@ async fn import_file(path: &Path, ctx: &TaskContext) -> Result<()> {
     if !store::valid_key(&key) {
         return Err(not_appimage());
     }
-    let mut record = store::Record {
+    let record = store::Record {
         name: guess.name.clone(),
         version: guess.version.clone(),
         imported: true,
@@ -425,66 +641,16 @@ async fn import_file(path: &Path, ctx: &TaskContext) -> Result<()> {
                 .map_err(|err| io_err(&installed_file, err))?;
         }
 
-        ctx.substatus(gekko_i18n::t!(
-            "appimage-extracting",
-            name = guess.name.as_str()
-        ));
-        let work = dir.join(".extract");
-        std::fs::create_dir_all(&work).map_err(|err| io_err(&work, err))?;
-        import::extract(&installed_file, "*.desktop", &work).await;
-        let desktop_text = import::top_level_desktop(&work.join("squashfs-root"))
-            .and_then(|p| std::fs::read_to_string(p).ok());
-        let desktop_icon = desktop_text.as_deref().and_then(|text| {
-            text.lines()
-                .find_map(|l| l.trim().strip_prefix("Icon=").map(|v| v.trim().to_owned()))
-        });
-        let icon_bytes = extract_icon(&installed_file, &work, desktop_icon.as_deref()).await;
-        let _ = std::fs::remove_dir_all(&work);
-
-        let icon_path = match icon_bytes {
-            Some(bytes) => {
-                let ext = import::icon_extension(&bytes).unwrap_or("png");
-                let icon = dir.join(format!("logo.{ext}"));
-                std::fs::write(&icon, bytes).map_err(|err| io_err(&icon, err))?;
-                Some(icon)
-            }
-            None => None,
-        };
-        let entry = match &desktop_text {
-            Some(text) => {
-                import::rewrite_desktop_entry(text, &installed_file, icon_path.as_deref())
-            }
-            None => {
-                ctx.log(gekko_i18n::t!(
-                    "appimage-no-launcher",
-                    file = file_name.as_str()
-                ));
-                import::minimal_desktop_entry(&guess.name, &installed_file, icon_path.as_deref())
-            }
-        };
-        std::fs::create_dir_all(&apps).map_err(|err| io_err(&apps, err))?;
-        std::fs::write(&entry_path, entry).map_err(|err| io_err(&entry_path, err))?;
-
-        let dir_key = dir
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or(key.clone());
-        if let Some(bin) = store::bin_dir()
-            && std::fs::create_dir_all(&bin).is_ok()
-            && let Some(link) = import::free_link_name(&dir_key, &bin)
-            && std::os::unix::fs::symlink(&installed_file, &link).is_ok()
-        {
-            record.symlink = Some(link.to_string_lossy().into_owned());
-        }
-        record.icon_path = icon_path.map(|p| p.to_string_lossy().into_owned());
-        record
-            .extra
-            .insert("categories".into(), serde_json::json!(["Imported"]));
-        record.extra.insert(
-            "install_dir".into(),
-            serde_json::Value::String(dir.to_string_lossy().into_owned()),
-        );
-        store::write_record(&dir, &record).map_err(|err| io_err(&dir, err))?;
+        integrate(
+            &dir,
+            &installed_file,
+            record,
+            &["Imported"],
+            &entry_path,
+            &apps,
+            ctx,
+        )
+        .await?;
         ctx.log(gekko_i18n::t!(
             "appimage-imported",
             name = guess.name.as_str()
@@ -523,9 +689,12 @@ impl Gem for AppImageGem {
     }
 
     async fn search(&self, query: &Query, ctx: &TaskContext) -> Result<SearchResult> {
-        // Sin catálogo todavía: se busca entre las instaladas.
         let text = query.text.trim().to_lowercase();
         let installed = self.installed(ctx).await?;
+        let installed_names: std::collections::HashSet<String> = installed
+            .iter()
+            .map(|p| p.display_name.to_lowercase())
+            .collect();
         let mut found: Vec<Package> = installed
             .into_iter()
             .filter(|p| {
@@ -538,9 +707,29 @@ impl Gem for AppImageGem {
         if let Some(limit) = query.limit {
             found.truncate(limit);
         }
+        // Lo que no está instalado sale del catálogo. Sin catálogo (sin red y sin copia), se avisa y
+        // se sigue con lo instalado.
+        let mut available = Vec::new();
+        if !text.is_empty() {
+            match self.catalog().await {
+                Ok(items) => {
+                    let limit = query.limit.unwrap_or(CATALOG_SEARCH_LIMIT);
+                    available = catalog::search(&items, &text, limit)
+                        .into_iter()
+                        .filter(|item| !installed_names.contains(&item.name.to_lowercase()))
+                        .map(catalog_package)
+                        .collect();
+                }
+                Err(err) => ctx.message(
+                    gekko_core::MessageLevel::Warning,
+                    "AppImage",
+                    err.to_string(),
+                ),
+            }
+        }
         Ok(SearchResult {
             installed: found,
-            available: Vec::new(),
+            available,
         })
     }
 
@@ -598,8 +787,9 @@ impl Gem for AppImageGem {
         .await
     }
 
-    async fn install(&self, _id: &PackageId, _ctx: &TaskContext) -> Result<()> {
-        Err(Error::Unsupported(gekko_i18n::t!("appimage-no-catalog")))
+    async fn install(&self, id: &PackageId, ctx: &TaskContext) -> Result<()> {
+        let item = self.catalog_item(&id.name).await?;
+        self.install_from_catalog(item, ctx).await
     }
 
     async fn uninstall(&self, id: &PackageId, ctx: &TaskContext) -> Result<()> {
@@ -630,6 +820,26 @@ impl Gem for AppImageGem {
     }
 
     async fn info(&self, id: &PackageId) -> Result<PackageInfo> {
+        if id.origin == ORIGIN_CATALOG {
+            let item = self.catalog_item(&id.name).await?;
+            let mut fields = vec![field("info.origin", ORIGIN_CATALOG)];
+            if let Some((owner, repo)) = item.github() {
+                fields.push(field("info.repository", format!("{owner}/{repo}")));
+            }
+            let categories = item.category_names();
+            if !categories.is_empty() {
+                fields.push(field("info.categories", categories.join(", ")));
+            }
+            return Ok(PackageInfo {
+                description: item.description.clone(),
+                homepage: item
+                    .github()
+                    .map(|(o, r)| format!("https://github.com/{o}/{r}")),
+                license: item.license.clone(),
+                screenshots: item.screenshot_urls(),
+                fields,
+            });
+        }
         let installed = find(id)?;
         blocking(move || {
             let mut fields = vec![field("info.origin", origin_of(&installed))];

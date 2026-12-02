@@ -127,7 +127,6 @@ appimage-sha1-mismatch = { $file }: o SHA-1 do download não confere com o publi
 appimage-no-sha1 = { $file }: a versão não publica um .zsync com o SHA-1; confia-se no download por HTTPS
 appimage-updated = { $name } atualizada
 appimage-unsupported-arch = AppImage só funciona em x86_64 e aarch64
-appimage-no-catalog = instalar AppImage a partir de um catálogo ainda não é possível
 appimage-source-github-url = GitHub { $repo } (pela URL de download)
 appimage-release-missing = { $repo } não tem uma versão “{ $tag }”
 appimage-nothing-matches = { $repo } { $tag }: nada corresponde a { $pattern }
@@ -266,3 +265,9 @@ github-rebuild-body =
     { $repo } foi compilado com { $method }. Recompilá-lo e reinstalá-lo com as mudanças novas?
 
     { $command }
+
+## AppImage: AppImageHub catalog
+
+appimage-catalog-failed = não foi possível ler o catálogo do AppImageHub: { $error }
+appimage-not-in-catalog = { $name } não está no catálogo do AppImageHub
+appimage-no-asset = a última versão de { $repo } não traz AppImage para { $arch }

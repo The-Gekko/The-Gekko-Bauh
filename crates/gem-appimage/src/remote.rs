@@ -103,12 +103,49 @@ pub fn fetch(info: &UpdateInfo) -> Result<Published, String> {
 /// lo publicaron.
 fn fetch_asset(owner: &str, repo: &str, pattern: &str) -> Result<Published, String> {
     let release = releases(owner, repo, "latest")?;
-    let asset = update::zsync_asset(&release, pattern).ok_or_else(|| {
+    // El patrón (`App-*.AppImage`) también atrapa la versión de otra arquitectura
+    // (`App-1.2-arm64.AppImage`): entre las que coinciden, la de esta máquina.
+    let matching: Vec<update::Asset> = release
+        .assets
+        .iter()
+        .filter(|a| update::glob_match(pattern, &a.name))
+        .cloned()
+        .collect();
+    let asset = crate::catalog::pick_asset(&matching, std::env::consts::ARCH).ok_or_else(|| {
         gekko_i18n::t!(
             "appimage-nothing-matches",
             repo = format!("{owner}/{repo}"),
             tag = release.tag_name.as_str(),
             pattern = pattern
+        )
+    })?;
+    if !asset.browser_download_url.starts_with("https://") {
+        return Err(gekko_i18n::t!(
+            "appimage-not-https",
+            name = asset.name.as_str()
+        ));
+    }
+    let sha1 = match update::sibling_zsync(&release, &asset.name) {
+        Some(zsync) => Some(zsync_sha1(&zsync.browser_download_url)?.sha1),
+        None => None,
+    };
+    Ok(Published {
+        version: update::version_from_tag(&release.tag_name),
+        sha1,
+        download_url: asset.browser_download_url.clone(),
+        filename: Some(asset.name.clone()),
+    })
+}
+
+/// La AppImage del último release de `dueño/repo` para `arch`, con el SHA-1 de su `.zsync` si lo
+/// publicaron. Para instalar desde el catálogo de AppImageHub.
+pub fn latest_appimage(owner: &str, repo: &str, arch: &str) -> Result<Published, String> {
+    let release = releases(owner, repo, "latest")?;
+    let asset = crate::catalog::pick_asset(&release.assets, arch).ok_or_else(|| {
+        gekko_i18n::t!(
+            "appimage-no-asset",
+            repo = format!("{owner}/{repo}"),
+            arch = arch
         )
     })?;
     if !asset.browser_download_url.starts_with("https://") {

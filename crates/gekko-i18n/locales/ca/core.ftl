@@ -127,7 +127,6 @@ appimage-sha1-mismatch = { $file }: el SHA-1 de la baixada no coincideix amb el 
 appimage-no-sha1 = { $file }: el llançament no publica cap .zsync amb el seu SHA-1; es confia en la baixada per HTTPS
 appimage-updated = { $name } actualitzada
 appimage-unsupported-arch = AppImage només funciona en x86_64 i aarch64
-appimage-no-catalog = instal·lar AppImage des d'un catàleg encara no és possible
 appimage-source-github-url = GitHub { $repo } (per l'URL de baixada)
 appimage-release-missing = { $repo } no té cap llançament «{ $tag }»
 appimage-nothing-matches = { $repo } { $tag }: res no coincideix amb { $pattern }
@@ -266,3 +265,9 @@ github-rebuild-body =
     { $repo } es va compilar amb { $method }. Vols recompilar-lo i reinstal·lar-lo amb els canvis nous?
 
     { $command }
+
+## AppImage: AppImageHub catalog
+
+appimage-catalog-failed = no s'ha pogut llegir el catàleg d'AppImageHub: { $error }
+appimage-not-in-catalog = { $name } no és al catàleg d'AppImageHub
+appimage-no-asset = l'últim llançament de { $repo } no porta cap AppImage per a { $arch }
