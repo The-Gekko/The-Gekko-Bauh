@@ -2,7 +2,7 @@
 # Contributor: Vinicius Moreira <vinicius_fmoreira@hotmail.com> (proyecto original «bauh»)
 
 # ─────────────────────────────────────────────────────────────────────────────
-#  gekko-bauh: paquete -git, construido desde la rama master de GitHub
+#  gekko-bauh: paquete -git, construido desde la rama main de GitHub
 #
 #    makepkg -sic   (-c: no deja la copia de trabajo en src/)
 #

@@ -15,8 +15,7 @@ Incluye una bandeja que avisa de actualizaciones, una CLI y está traducido a 7 
 inglés, español, francés, italiano y portugués).
 
 Hasta la versión 0.10.8 este proyecto fue una aplicación en Python + Qt (un fork de
-[bauh](https://github.com/vinifmor/bauh) de Vinicius Moreira). Desde la 0.11.0 está escrito en Rust; el código
-Python sigue en la rama [`legacy-python`](https://github.com/The-Gekko/The-Gekko-Bauh/tree/legacy-python).
+[bauh](https://github.com/vinifmor/bauh) de Vinicius Moreira). Desde la 0.11.0 está escrito en Rust.
 
 ## Instalación (Arch Linux)
 
