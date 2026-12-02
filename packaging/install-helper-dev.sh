@@ -19,6 +19,15 @@ if [[ $EUID -ne 0 ]]; then
     exit 1
 fi
 
+# Si el helper ya lo instaló un paquete (gekko-bauh-git), este script no toca nada: borraría o
+# pisaría archivos que son de pacman (y `pacman -Qkk` los vería alterados).
+for f in "$BIN_DST" "$DBUS_CONF" "$DBUS_SERVICE" "$POLKIT_POLICY"; do
+    if owner="$(pacman -Qqo "$f" 2>/dev/null)"; then
+        echo "$f es del paquete $owner: usa pacman (sudo pacman -R $owner), no este script." >&2
+        exit 1
+    fi
+done
+
 reload_dbus() {
     # Que el bus de sistema relea su configuración (dbus-broker o dbus-daemon).
     busctl call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ReloadConfig >/dev/null
