@@ -314,12 +314,18 @@ async fn verify_mock_flows() -> gekko_core::Result<()> {
         )),
         t!("origin-imported")
     );
+    assert_eq!(
+        origin_badge_text(&PackageId::new(GemId::AppImage, "appimagehub", "Obsidian")),
+        "AppImageHub"
+    );
     assert!(!supports_package_history(GemId::AppImage));
     assert_eq!(translate_info_key("info.file"), t!("info-file"));
     assert_eq!(
         translate_info_key("info.update_source"),
         t!("info-update-source")
     );
+    assert_eq!(translate_info_key("info.categories"), t!("info-categories"));
+    let _shot_widget = icons::build_screenshot_widget("/nonexistent/gekko-bauh-shot.png");
     assert_eq!(
         origin_badge_text(&PackageId::new(
             GemId::Github,
@@ -608,47 +614,30 @@ fn verify_real_arch(rt: &tokio::runtime::Runtime) -> gekko_core::Result<()> {
     );
     println!("[REAL OK] downgrade({chaotic_id}) -> aviso amarillo (no error): {downgrade_err}");
 
-    // 3e. Si AppImage está activa, comprobar que install devuelve `Error::Unsupported` como aviso.
+    // 3e. Si AppImage está activa, comprobar el catálogo de AppImageHub (búsqueda, origen y ficha).
     if active_gems.contains(&GemId::AppImage) {
-        let demo_id = PackageId::new(GemId::AppImage, "appimage", "demo");
-        let (install_err, mut ai_st) = rt.block_on(async {
-            let mut rx = backend.subscribe();
-            let observer = tokio::spawn(async move {
-                let mut st = UiState::new(ThemeMode::Matugen, "real".into());
-                while let Ok(ev) = rx.recv().await {
-                    st.apply_event(&ev);
-                    if matches!(ev, Event::TaskFinished { .. }) {
-                        break;
-                    }
-                }
-                st
-            });
-            let err = backend
-                .install(demo_id.clone())
-                .await
-                .expect_err("install de AppImage sin catálogo debe devolver Error::Unsupported");
-            let st = observer.await.expect("observer");
-            (err, st)
-        });
-        assert!(
-            matches!(install_err, Error::Unsupported(_)),
-            "se esperaba Error::Unsupported en AppImage::install, llegó: {install_err:?}"
-        );
-        if let Error::Unsupported(reason) = &install_err {
-            ai_st.record_unsupported_warning("Aviso", reason);
+        let mut ai_query = Query::new("obsidian");
+        ai_query.gems.push(GemId::AppImage);
+        ai_query.limit = Some(5);
+        let ai_res = rt.block_on(backend.search(ai_query))?;
+        if let Some(sample) = ai_res.available.first() {
+            assert_eq!(sample.id.origin, "appimagehub");
+            assert_eq!(origin_badge_text(&sample.id), "AppImageHub");
+            let _row = build_package_row(sample, false, false, None);
+            let ai_info = rt.block_on(backend.info(&sample.id))?;
+            println!(
+                "[REAL OK] catálogo AppImageHub ({}) -> {} disponibles, {} campos, {} capturas",
+                sample.display_name,
+                ai_res.available.len(),
+                ai_info.fields.len(),
+                ai_info.screenshots.len()
+            );
+        } else {
+            println!(
+                "[REAL OK] catálogo AppImageHub -> {} instalados, 0 disponibles para 'obsidian'",
+                ai_res.installed.len()
+            );
         }
-        assert!(
-            ai_st
-                .notices
-                .iter()
-                .any(|n| n.level == MessageLevel::Warning),
-            "install Unsupported en AppImage debe mostrarse como Warning"
-        );
-        assert!(
-            !ai_st.notices.iter().any(|n| n.level == MessageLevel::Error),
-            "install Unsupported en AppImage no debe mostrarse como Error"
-        );
-        println!("[REAL OK] install({demo_id}) -> aviso amarillo (no error): {install_err}");
     }
 
     Ok(())

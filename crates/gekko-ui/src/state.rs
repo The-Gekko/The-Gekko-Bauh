@@ -511,10 +511,18 @@ pub fn is_imported_appimage(id: &PackageId) -> bool {
     id.gem == GemId::AppImage && id.origin.eq_ignore_ascii_case("imported")
 }
 
-/// Formatea el origen de AppImage (`imported` → `Importada`/`Imported`, `appimage` → `AppImage`).
+/// Indica si el paquete proviene del catálogo de AppImageHub (`origin == "appimagehub"`).
+pub fn is_appimagehub_package(id: &PackageId) -> bool {
+    id.gem == GemId::AppImage && id.origin.eq_ignore_ascii_case("appimagehub")
+}
+
+/// Formatea el origen de AppImage (`imported` → `Importada`/`Imported`,
+/// `appimagehub` → `AppImageHub`, `appimage` → `AppImage`).
 pub fn format_appimage_origin(origin: &str) -> String {
     if origin.eq_ignore_ascii_case("imported") {
         t!("origin-imported")
+    } else if origin.eq_ignore_ascii_case("appimagehub") {
+        "AppImageHub".into()
     } else if origin.eq_ignore_ascii_case("appimage") {
         "AppImage".into()
     } else {
@@ -1412,34 +1420,31 @@ mod tests {
     }
 
     #[test]
-    fn appimage_origins_fields_history_and_unsupported_install() {
+    fn appimage_origins_fields_and_history() {
         assert_eq!(translate_info_key("info.file"), t!("info-file"));
         assert_eq!(
             translate_info_key("info.update_source"),
             t!("info-update-source")
         );
+        assert_eq!(translate_info_key("info.categories"), t!("info-categories"));
+
+        let es = gekko_i18n::Localizer::new("es");
+        let en = gekko_i18n::Localizer::new("en");
+        assert_eq!(es.format("info-categories", None), "Categorías");
+        assert_eq!(en.format("info-categories", None), "Categories");
 
         let std_id = PackageId::new(GemId::AppImage, "appimage", "localsend");
         let imp_id = PackageId::new(GemId::AppImage, "imported", "epic_games_launcher");
+        let hub_id = PackageId::new(GemId::AppImage, "appimagehub", "Obsidian");
         assert_eq!(origin_badge_text(&std_id), "AppImage");
         assert_eq!(origin_badge_text(&imp_id), t!("origin-imported"));
+        assert_eq!(origin_badge_text(&hub_id), "AppImageHub");
         assert!(!is_imported_appimage(&std_id));
         assert!(is_imported_appimage(&imp_id));
+        assert!(!is_imported_appimage(&hub_id));
+        assert!(is_appimagehub_package(&hub_id));
+        assert!(!is_appimagehub_package(&std_id));
         assert!(!supports_package_history(GemId::AppImage));
-
-        let mut state = UiState::new(ThemeMode::Matugen, "test".into());
-        let reason = "instalar AppImage desde un catálogo todavía no está";
-        state.apply_event(&Event::Message {
-            task: Some(TaskId(9)),
-            level: MessageLevel::Error,
-            title: "Error".into(),
-            body: reason.into(),
-        });
-        state.record_unsupported_warning("Aviso", reason);
-        assert_eq!(state.notices.len(), 1);
-        assert_eq!(state.notices[0].level, MessageLevel::Warning);
-        assert_eq!(state.notices[0].body, reason);
-        assert!(!state.notices.iter().any(|n| n.level == MessageLevel::Error));
     }
 
     #[test]

@@ -29,6 +29,7 @@ info-stars = Estrelles
 info-archived = Arxivat
 info-build-method = Mètode de compilació
 info-artifacts = Instal·lat com a
+info-categories = Categories
 
 ## Temes
 
@@ -163,7 +164,6 @@ ui-col-kind = TIPUS
 ui-col-version = VERSIÓ
 ui-col-action = ACCIÓ
 ui-empty-default = No s'han trobat paquets amb aquest filtre.
-ui-empty-appimage-available = Encara no hi ha catàleg d'AppImage per instal·lar aplicacions noves; aquí es gestionen les ja instal·lades.
 ui-empty-github = Per cercar a GitHub escriu propietari/repo, un URL de GitHub o gh:text (els repositoris clonats apareixen a Instal·lats).
 ui-load-more = Mostra més paquets ({ $shown } de { $total } mostrats)
 ui-tab-info = Informació
@@ -188,6 +188,7 @@ ui-ignore-updates = Ignora actualitzacions
 ui-description = Descripció
 ui-field-type = Tipus
 ui-license = Llicència
+ui-screenshots = Captures de pantalla
 ui-loading-info = Carregant informació…
 ui-history-empty = No hi ha historial disponible per a aquest paquet.
 ui-history-not-installed = No instal·lat

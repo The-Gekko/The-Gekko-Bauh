@@ -440,6 +440,13 @@ list.gekko-list row:selected {{
     border-radius: 6px;
 }}
 
+.gekko-screenshot-frame {{
+    background-color: @gekko_view_bg;
+    border: 1px solid @gekko_border;
+    border-radius: 8px;
+    padding: 6px;
+}}
+
 .gekko-badge {{
     border-radius: 10px;
     padding: 2px 8px;

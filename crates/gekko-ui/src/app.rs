@@ -1,13 +1,13 @@
 //! Ventana principal de `gekko-bauh` (GTK4 + relm4, con `gekko-gems` real o `--mock`).
 
 use crate::confirm::show_confirm_dialog;
-use crate::icons::build_package_icon;
+use crate::icons::{build_package_icon, build_screenshot_widget};
 use crate::settings::show_settings_dialog;
 use crate::state::{
     StatusFilter, UiState, format_appimage_origin, format_flatpak_origin, format_github_origin,
-    format_size, gems_changed, is_aur_package, is_imported_appimage, kind_label, origin_badge_text,
-    search_placeholder_text, short_technical_id, supports_package_history,
-    translate_info_key_for_gem,
+    format_size, gems_changed, is_appimagehub_package, is_aur_package, is_imported_appimage,
+    kind_label, origin_badge_text, search_placeholder_text, short_technical_id,
+    supports_package_history, translate_info_key_for_gem,
 };
 use crate::theme::{ThemeMode, apply_theme, attach_provider};
 use gekko_core::{
@@ -1245,11 +1245,7 @@ impl Component for GekkoApp {
             clear_list_box(&widgets.list_box);
             widgets.rendered_rows = 0;
             widgets.load_more_row = None;
-            let empty_msg = if self.state.selected_gem == Some(GemId::AppImage)
-                && self.state.status_filter == StatusFilter::Available
-            {
-                t!("ui-empty-appimage-available")
-            } else if self.state.selected_gem == Some(GemId::Github) {
+            let empty_msg = if self.state.selected_gem == Some(GemId::Github) {
                 t!("ui-empty-github")
             } else {
                 t!("ui-empty-default")
@@ -1469,6 +1465,8 @@ pub fn build_package_row(
             origin_badge.add_css_class("gekko-badge-imported");
             let tip = t!("ui-tooltip-imported");
             origin_badge.set_tooltip_text(Some(&tip));
+        } else if is_appimagehub_package(&pkg.id) {
+            origin_badge.add_css_class("gekko-badge-arch");
         } else if pkg.id.gem == GemId::Flatpak {
             origin_badge.add_css_class("gekko-badge-flatpak");
             origin_badge.set_tooltip_text(Some(&pkg.id.origin));
@@ -1688,6 +1686,8 @@ fn render_inspector(
         origin_chip.add_css_class("gekko-badge-aur");
     } else if is_imported_appimage(&pkg.id) {
         origin_chip.add_css_class("gekko-badge-imported");
+    } else if is_appimagehub_package(&pkg.id) {
+        origin_chip.add_css_class("gekko-badge-arch");
     } else if pkg.id.gem == GemId::Flatpak {
         origin_chip.add_css_class("gekko-badge-flatpak");
     } else if pkg.id.gem == GemId::Arch && pkg.id.origin != "local" {
@@ -1824,6 +1824,20 @@ fn render_inspector(
         }
 
         widgets.inspector_info_box.append(&meta_card);
+
+        if !info.screenshots.is_empty() {
+            let shots_card = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+            shots_card.add_css_class("gekko-card");
+            let shots_hdr = gtk4::Label::new(Some(&t!("ui-screenshots")));
+            shots_hdr.add_css_class("gekko-subtitle");
+            shots_hdr.set_halign(gtk4::Align::Start);
+            shots_card.append(&shots_hdr);
+            for shot in info.screenshots.iter().take(4) {
+                let widget = build_screenshot_widget(shot);
+                shots_card.append(&widget);
+            }
+            widgets.inspector_info_box.append(&shots_card);
+        }
     } else {
         let loading = gtk4::Label::new(Some(&t!("ui-loading-info")));
         loading.add_css_class("gekko-pkg-summary");

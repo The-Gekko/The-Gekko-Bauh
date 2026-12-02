@@ -29,6 +29,7 @@ info-stars = Étoiles
 info-archived = Archivé
 info-build-method = Méthode de compilation
 info-artifacts = Installé sous
+info-categories = Catégories
 
 ## Thèmes
 
@@ -163,7 +164,6 @@ ui-col-kind = TYPE
 ui-col-version = VERSION
 ui-col-action = ACTION
 ui-empty-default = Aucun paquet trouvé avec ce filtre.
-ui-empty-appimage-available = Il n'y a pas encore de catalogue AppImage pour installer de nouvelles applications ; les applications déjà installées sont gérées ici.
 ui-empty-github = Pour rechercher sur GitHub, tapez propriétaire/dépôt, une URL GitHub ou gh:texte (les dépôts clonés apparaissent dans Installés).
 ui-load-more = Afficher plus de paquets ({ $shown } sur { $total } affichés)
 ui-tab-info = Informations
@@ -188,6 +188,7 @@ ui-ignore-updates = Ignorer les mises à jour
 ui-description = Description
 ui-field-type = Type
 ui-license = Licence
+ui-screenshots = Captures d'écran
 ui-loading-info = Chargement des informations…
 ui-history-empty = Aucun historique disponible pour ce paquet.
 ui-history-not-installed = Non installé

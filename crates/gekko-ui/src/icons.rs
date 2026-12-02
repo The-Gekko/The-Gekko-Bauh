@@ -23,6 +23,20 @@ fn texture_cache() -> &'static Mutex<HashMap<String, Option<gdk::Texture>>> {
     TEXTURE_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Tope de tamaño (8 MiB) y de entradas cacheadas en memoria para capturas remotas de la ficha.
+const MAX_SCREENSHOT_BYTES: usize = 8 * 1024 * 1024;
+const MAX_CACHED_SCREENSHOTS: usize = 16;
+
+/// Límite de descargas/decodificaciones concurrentes de capturas en la ficha.
+static SCREENSHOT_LIMIT: Semaphore = Semaphore::const_new(2);
+
+/// Caché acotada en memoria de capturas decodificadas (`None` si falló la carga o 404).
+static SCREENSHOT_CACHE: OnceLock<Mutex<HashMap<String, Option<gdk::Texture>>>> = OnceLock::new();
+
+fn screenshot_cache() -> &'static Mutex<HashMap<String, Option<gdk::Texture>>> {
+    SCREENSHOT_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 /// Clasificación pura de `Package.icon`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IconSource<'a> {
@@ -162,6 +176,135 @@ pub fn build_package_icon(pkg: &Package, pixel_size: i32) -> gtk4::Image {
     image
 }
 
+/// Descarga (si es `https://`) o lee (si es `/…`) y decodifica una captura en segundo plano.
+/// Rechaza esquemas no seguros como `http://` sin abrir red.
+pub fn load_screenshot_texture_sync(source: &str) -> Option<gdk::Texture> {
+    let trimmed = source.trim();
+    if trimmed.starts_with('/') {
+        gdk::Texture::from_filename(trimmed).ok()
+    } else if trimmed.starts_with("https://") {
+        let bytes = gekko_core::net::get(trimmed, None).ok()?;
+        if bytes.is_empty() || bytes.len() > MAX_SCREENSHOT_BYTES {
+            return None;
+        }
+        let gbytes = glib::Bytes::from_owned(bytes);
+        gdk::Texture::from_bytes(&gbytes).ok()
+    } else {
+        None
+    }
+}
+
+fn short_screenshot_label(url: &str) -> String {
+    let without_scheme = url.strip_prefix("https://").unwrap_or(url);
+    let trimmed = without_scheme.trim_end_matches('/');
+    if trimmed.chars().count() <= 44 {
+        trimmed.to_owned()
+    } else if let Some(file_name) = trimmed.rsplit('/').next().filter(|s| !s.is_empty()) {
+        file_name.to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// Construye un widget de captura de pantalla (`gtk4::Picture` + enlace) cargado en segundo plano.
+pub fn build_screenshot_widget(source: &str) -> gtk4::Box {
+    let vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+    let trimmed = source.trim();
+
+    if trimmed.starts_with('/') || trimmed.starts_with("https://") {
+        let cached = screenshot_cache()
+            .lock()
+            .ok()
+            .and_then(|cache| cache.get(trimmed).cloned());
+
+        match cached {
+            Some(Some(tex)) => {
+                let frame = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+                frame.add_css_class("gekko-screenshot-frame");
+                let picture = gtk4::Picture::new();
+                picture.set_can_shrink(true);
+                picture.set_content_fit(gtk4::ContentFit::Contain);
+                picture.set_size_request(-1, 180);
+                picture.set_paintable(Some(&tex));
+                frame.append(&picture);
+                vbox.append(&frame);
+            }
+            Some(None) => {}
+            None => {
+                let frame = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+                frame.add_css_class("gekko-screenshot-frame");
+
+                let spinner = gtk4::Spinner::new();
+                spinner.set_halign(gtk4::Align::Center);
+                spinner.set_margin_top(16);
+                spinner.set_margin_bottom(16);
+                spinner.start();
+                frame.append(&spinner);
+
+                let picture = gtk4::Picture::new();
+                picture.set_visible(false);
+                picture.set_can_shrink(true);
+                picture.set_content_fit(gtk4::ContentFit::Contain);
+                picture.set_size_request(-1, 180);
+                frame.append(&picture);
+
+                vbox.append(&frame);
+
+                let weak_frame = frame.downgrade();
+                let weak_spinner = spinner.downgrade();
+                let weak_picture = picture.downgrade();
+                let src_owned = trimmed.to_owned();
+                glib::spawn_future_local(async move {
+                    let _permit = SCREENSHOT_LIMIT.acquire().await.ok();
+                    let fetch_src = src_owned.clone();
+                    let loaded = tokio::task::spawn_blocking(move || {
+                        load_screenshot_texture_sync(&fetch_src)
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+
+                    if let Ok(mut cache) = screenshot_cache().lock() {
+                        if cache.len() >= MAX_CACHED_SCREENSHOTS && !cache.contains_key(&src_owned)
+                        {
+                            cache.clear();
+                        }
+                        cache.insert(src_owned, loaded.clone());
+                    }
+
+                    if let Some(sp) = weak_spinner.upgrade() {
+                        sp.stop();
+                        sp.set_visible(false);
+                    }
+                    match loaded {
+                        Some(tex) => {
+                            if let Some(pic) = weak_picture.upgrade() {
+                                pic.set_paintable(Some(&tex));
+                                pic.set_visible(true);
+                            }
+                        }
+                        None => {
+                            if let Some(fr) = weak_frame.upgrade() {
+                                fr.set_visible(false);
+                            }
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    if trimmed.starts_with("https://") {
+        let label = short_screenshot_label(trimmed);
+        let link = gtk4::LinkButton::with_label(trimmed, &label);
+        link.set_halign(gtk4::Align::Start);
+        link.set_tooltip_text(Some(trimmed));
+        vbox.append(&link);
+    }
+
+    vbox
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -187,5 +330,16 @@ mod tests {
     #[test]
     fn nonexistent_icon_file_returns_none_cleanly() {
         assert!(load_texture_sync("/nonexistent/gekko-bauh-missing-icon.svg").is_none());
+    }
+
+    #[test]
+    fn rejects_insecure_or_missing_screenshot_sources() {
+        assert!(load_screenshot_texture_sync("http://insecure.example/shot.png").is_none());
+        assert!(load_screenshot_texture_sync("relative/shot.png").is_none());
+        assert!(load_screenshot_texture_sync("/nonexistent/gekko-bauh-shot.png").is_none());
+        assert_eq!(
+            short_screenshot_label("https://appimage.github.io/database/Obsidian/screenshot.png"),
+            "screenshot.png"
+        );
     }
 }
