@@ -218,3 +218,20 @@ fn formats_with_arguments_and_falls_back() {
     );
     assert_eq!(Localizer::new("xx").language(), "en");
 }
+
+#[test]
+fn plurals_per_language() {
+    let count = |localizer: &Localizer, n: usize| {
+        let mut args = FluentArgs::new();
+        args.set("count", n);
+        localizer.format("tray-updates-available", Some(&args))
+    };
+    let es = Localizer::new("es");
+    assert_eq!(count(&es, 1), "1 actualización disponible");
+    assert_eq!(count(&es, 4), "4 actualizaciones disponibles");
+    let en = Localizer::new("en");
+    assert_eq!(count(&en, 1), "1 update available");
+    assert_eq!(count(&en, 0), "0 updates available");
+    let fr = Localizer::new("fr");
+    assert_eq!(count(&fr, 2), "2 mises à jour disponibles");
+}

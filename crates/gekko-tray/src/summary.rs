@@ -68,13 +68,13 @@ mod tests {
         }
     }
 
+    /// El idioma del proceso es global y lo fija el primer test que traduce algo, así que aquí se
+    /// compara contra el mismo `t!`: lo que se prueba es el armado. Los plurales de cada idioma
+    /// se prueban en `gekko-i18n` con un `Localizer` propio.
     #[test]
     fn text_counts_and_splits_by_source() {
-        gekko_i18n::init(Some("es"));
-        assert_eq!(
-            text(&[up(GemId::Arch, "extra", "ffmpeg", "2")]),
-            "1 actualización disponible"
-        );
+        let count = |n: usize| gekko_i18n::t!("tray-updates-available", count = n);
+        assert_eq!(text(&[up(GemId::Arch, "extra", "ffmpeg", "2")]), count(1));
         let updates = [
             up(GemId::Arch, "extra", "ffmpeg", "2"),
             up(GemId::Arch, "core", "glibc", "2"),
@@ -83,10 +83,10 @@ mod tests {
         ];
         assert_eq!(
             text(&updates),
-            "4 actualizaciones disponibles\n• AUR (1)\n• Arch (2)\n• Flatpak (1)"
+            format!("{}\n• AUR (1)\n• Arch (2)\n• Flatpak (1)", count(4))
         );
         // Una sola fuente: sin desglose.
-        assert_eq!(text(&updates[..2]), "2 actualizaciones disponibles");
+        assert_eq!(text(&updates[..2]), count(2));
     }
 
     #[test]
