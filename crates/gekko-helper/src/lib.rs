@@ -8,6 +8,7 @@
 //! lectura del progreso y el cliente (`client`). El servicio en sí está en `main.rs`.
 
 pub mod client;
+pub mod errors;
 pub mod ops;
 pub mod tray;
 

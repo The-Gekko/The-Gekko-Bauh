@@ -5,9 +5,10 @@
 //! vivo. Una transacción en marcha no se puede cancelar: interrumpir pacman a mitad de escribir
 //! en disco puede dejar el sistema roto. Por eso `check_cancelled` se mira justo antes de llamar.
 
-use crate::BUS_NAME;
+use crate::{BUS_NAME, errors};
 use futures_util::StreamExt;
 use gekko_core::{Error, Result, TaskContext};
+use gekko_i18n::t;
 use zbus::{Connection, proxy};
 
 #[proxy(
@@ -70,15 +71,7 @@ pub enum Call<'a> {
 fn map_error(err: zbus::Error) -> Error {
     match err {
         zbus::Error::MethodError(name, message, _) => {
-            let message = message.unwrap_or_default();
-            match name.as_str() {
-                "org.freedesktop.DBus.Error.AccessDenied" => Error::PermissionDenied,
-                "org.freedesktop.DBus.Error.ServiceUnknown" => helper_missing(),
-                _ => Error::Command {
-                    command: "helper".into(),
-                    message,
-                },
-            }
+            named_error(name.as_str(), &message.unwrap_or_default())
         }
         zbus::Error::FDO(fdo) => match *fdo {
             zbus::fdo::Error::AccessDenied(_) => Error::PermissionDenied,
@@ -92,8 +85,47 @@ fn map_error(err: zbus::Error) -> Error {
     }
 }
 
+/// Error del helper por su nombre D-Bus → mensaje en el idioma del usuario. Un helper viejo (sin
+/// nombres propios) manda la frase tal cual: se muestra como llegó.
+fn named_error(name: &str, detail: &str) -> Error {
+    match name {
+        errors::NOT_AUTHORIZED | "org.freedesktop.DBus.Error.AccessDenied" => {
+            Error::PermissionDenied
+        }
+        "org.freedesktop.DBus.Error.ServiceUnknown" => helper_missing(),
+        errors::BUSY => Error::Other(t!("helper-busy")),
+        errors::PACMAN_LOCKED => Error::Other(t!("helper-pacman-locked")),
+        errors::TOOL_MISSING => Error::Unsupported(t!("error-not-installed", tool = detail)),
+        errors::POLKIT => Error::Other(t!("helper-polkit-failed", error = detail)),
+        errors::INVALID_REQUEST => Error::Other(t!("helper-invalid-request", detail = detail)),
+        errors::SPAWN => {
+            let (binary, error, _) = errors::decode_failure(detail);
+            Error::Command {
+                command: binary.to_owned(),
+                message: t!("helper-spawn-failed", error = error),
+            }
+        }
+        errors::COMMAND_FAILED => {
+            let (binary, status, output) = errors::decode_failure(detail);
+            let mut message = t!("command-exit-status", status = status);
+            if !output.is_empty() {
+                message.push_str(":\n");
+                message.push_str(output);
+            }
+            Error::Command {
+                command: binary.to_owned(),
+                message,
+            }
+        }
+        _ => Error::Command {
+            command: "helper".into(),
+            message: detail.to_owned(),
+        },
+    }
+}
+
 fn helper_missing() -> Error {
-    Error::Unsupported(gekko_i18n::t!("helper-missing", bus = BUS_NAME))
+    Error::Unsupported(t!("helper-missing", bus = BUS_NAME))
 }
 
 /// Ejecuta `call` en el helper y espera a que pacman termine.
@@ -108,9 +140,9 @@ where
     F: FnMut(&TaskContext, &str) + Send + 'static,
 {
     ctx.check_cancelled()?;
-    let conn = Connection::system().await.map_err(|err| {
-        Error::Other(gekko_i18n::t!("helper-system-bus", error = err.to_string()))
-    })?;
+    let conn = Connection::system()
+        .await
+        .map_err(|err| Error::Other(t!("helper-system-bus", error = err.to_string())))?;
     let proxy = TransactionsProxy::new(&conn).await.map_err(map_error)?;
 
     // Suscribirse antes de llamar: si no, se perderían las primeras líneas.
@@ -134,7 +166,7 @@ where
         }
     });
 
-    ctx.status(gekko_i18n::t!("helper-waiting-authorization"));
+    ctx.status(t!("helper-waiting-authorization"));
     let result = match call {
         Call::Install {
             names,
@@ -159,4 +191,43 @@ where
     forward_progress.abort();
     ctx.progress(None);
     result.map_err(map_error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn named_errors_become_translated_messages() {
+        assert!(matches!(
+            named_error(errors::NOT_AUTHORIZED, ""),
+            Error::PermissionDenied
+        ));
+        let Error::Other(busy) = named_error(errors::BUSY, "") else {
+            panic!("ocupado debe ser Error::Other");
+        };
+        assert_eq!(busy, t!("helper-busy"));
+
+        let detail = errors::encode_failure("/usr/bin/pacman", "exit status: 1", &["boom".into()]);
+        let Error::Command { command, message } = named_error(errors::COMMAND_FAILED, &detail)
+        else {
+            panic!("un fallo de pacman debe ser Error::Command");
+        };
+        assert_eq!(command, "/usr/bin/pacman");
+        assert_eq!(
+            message,
+            format!(
+                "{}:\nboom",
+                t!("command-exit-status", status = "exit status: 1")
+            )
+        );
+
+        // Un helper viejo, sin nombres propios: la frase llega tal cual.
+        let Error::Command { message, .. } =
+            named_error("org.freedesktop.DBus.Error.Failed", "frase vieja")
+        else {
+            panic!();
+        };
+        assert_eq!(message, "frase vieja");
+    }
 }

@@ -8,7 +8,7 @@ error-gem-disabled = the { $gem } source is disabled
 error-package-not-found = package not found: { $package }
 error-cancelled = the operation was cancelled
 error-offline = no internet connection
-error-permission-denied = permission denied
+error-permission-denied = permission denied: the password was cancelled or there is no polkit agent in the session
 error-command-failed = the command { $command } failed: { $message }
 error-no-ignore-updates = { $gem } does not support ignoring updates
 error-no-downgrade = { $gem } does not support going back to an earlier version
@@ -214,3 +214,11 @@ cli-usage = usage: gekko-bauh-cli [--mock] <search TEXT | installed | updates | 
 cli-nothing-to-apply = there are no updates to apply
 cli-package-not-found = package not found: { $name }
 cli-continue = Continue? [y/N]
+
+## Root helper errors (named D-Bus errors)
+
+helper-busy = the helper is already running another transaction; wait for it to finish
+helper-pacman-locked = pacman is busy (/var/lib/pacman/db.lck exists): wait for the other operation to finish
+helper-polkit-failed = polkit did not respond: { $error }
+helper-invalid-request = the helper rejected the request: { $detail }
+helper-spawn-failed = could not run it: { $error }

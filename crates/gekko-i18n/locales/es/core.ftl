@@ -8,7 +8,7 @@ error-gem-disabled = la fuente { $gem } está desactivada
 error-package-not-found = paquete no encontrado: { $package }
 error-cancelled = se canceló la operación
 error-offline = sin conexión a internet
-error-permission-denied = permiso denegado
+error-permission-denied = permiso denegado: se canceló la contraseña o no hay agente de polkit en la sesión
 error-command-failed = falló el comando { $command }: { $message }
 error-no-ignore-updates = { $gem } no permite ignorar actualizaciones
 error-no-downgrade = { $gem } no permite volver a una versión anterior
@@ -214,3 +214,11 @@ cli-usage = uso: gekko-bauh-cli [--mock] <search TEXTO | installed | updates | i
 cli-nothing-to-apply = no hay actualizaciones que aplicar
 cli-package-not-found = no se encontró el paquete { $name }
 cli-continue = ¿Continuar? [s/N]
+
+## Errores del helper root (errores D-Bus con nombre)
+
+helper-busy = el helper ya está haciendo otra transacción; espera a que termine
+helper-pacman-locked = pacman está ocupado (existe /var/lib/pacman/db.lck): espera a que termine la otra operación
+helper-polkit-failed = polkit no respondió: { $error }
+helper-invalid-request = el helper rechazó la petición: { $detail }
+helper-spawn-failed = no se pudo ejecutar: { $error }

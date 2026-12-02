@@ -1,6 +1,7 @@
 //! `gekko-bauh-helper`: lo arranca D-Bus como root cuando un cliente llama a `org.gekko.Bauh1`
 //! (ver `data/dbus/`), y termina solo tras un rato sin trabajo.
 
+use gekko_helper::errors;
 use gekko_helper::ops::{self, EopkgOp, Op};
 use gekko_helper::{BUS_NAME, OBJECT_PATH, POLKIT_ACTION, progress_from_line};
 use std::collections::HashMap;
@@ -13,7 +14,7 @@ use tokio::process::Command;
 use tokio::sync::{Mutex, mpsc};
 use zbus::Variant;
 use zbus::object_server::SignalEmitter;
-use zbus::{Connection, fdo, interface, message::Header, proxy};
+use zbus::{Connection, interface, message::Header, proxy};
 
 const PACMAN: &str = "/usr/bin/pacman";
 const EOPKG: &str = "/usr/bin/eopkg";
@@ -24,6 +25,23 @@ const IDLE_EXIT: Duration = Duration::from_secs(120);
 const ERROR_TAIL: usize = 8;
 /// `CheckAuthorization`: permite que polkit pregunte al usuario (pida la contraseña).
 const POLKIT_ALLOW_USER_INTERACTION: u32 = 1;
+
+/// Errores con nombre propio en D-Bus (`org.gekko.Bauh1.Error.*`, ver `gekko_helper::errors`). El
+/// cliente los traduce; aquí solo va el detalle técnico, sin frases.
+#[derive(Debug, zbus::DBusError)]
+#[zbus(prefix = "org.gekko.Bauh1.Error")]
+enum HelperError {
+    #[zbus(error)]
+    ZBus(zbus::Error),
+    Busy(String),
+    PacmanLocked(String),
+    ToolMissing(String),
+    NotAuthorized(String),
+    Polkit(String),
+    InvalidRequest(String),
+    Spawn(String),
+    CommandFailed(String),
+}
 
 #[proxy(
     interface = "org.freedesktop.PolicyKit1.Authority",
@@ -54,13 +72,13 @@ impl Helper {
         }
     }
 
-    async fn authorize(&self, conn: &Connection, header: &Header<'_>) -> fdo::Result<()> {
+    async fn authorize(&self, conn: &Connection, header: &Header<'_>) -> Result<(), HelperError> {
         let sender = header
             .sender()
-            .ok_or_else(|| fdo::Error::AccessDenied("llamada sin remitente".into()))?;
+            .ok_or_else(|| HelperError::NotAuthorized("no sender".into()))?;
         let authority = AuthorityProxy::new(conn)
             .await
-            .map_err(|err| fdo::Error::Failed(format!("polkit no responde: {err}")))?;
+            .map_err(|err| HelperError::Polkit(err.to_string()))?;
         let subject = (
             "system-bus-name",
             HashMap::from([("name", Variant::from(sender.as_str()))]),
@@ -74,13 +92,11 @@ impl Helper {
                 "",
             )
             .await
-            .map_err(|err| fdo::Error::Failed(format!("polkit: {err}")))?;
+            .map_err(|err| HelperError::Polkit(err.to_string()))?;
         if authorized {
             Ok(())
         } else {
-            Err(fdo::Error::AccessDenied(
-                "no autorizado (contraseña cancelada o sin agente de polkit en la sesión)".into(),
-            ))
+            Err(HelperError::NotAuthorized(POLKIT_ACTION.into()))
         }
     }
 
@@ -92,10 +108,10 @@ impl Helper {
         emitter: &SignalEmitter<'_>,
         op: Op,
         allow_removals: bool,
-    ) -> fdo::Result<()> {
+    ) -> Result<(), HelperError> {
         // Validar antes de pedir la contraseña: una petición inválida no debe molestar al usuario.
         let args = ops::pacman_args(&op, allow_removals)
-            .map_err(|err| fdo::Error::InvalidArgs(err.to_string()))?;
+            .map_err(|err| HelperError::InvalidRequest(err.to_string()))?;
         let files = match &op {
             Op::InstallFiles { paths, .. } => paths.clone(),
             _ => Vec::new(),
@@ -111,8 +127,9 @@ impl Helper {
         header: &Header<'_>,
         emitter: &SignalEmitter<'_>,
         op: EopkgOp,
-    ) -> fdo::Result<()> {
-        let args = ops::eopkg_args(&op).map_err(|err| fdo::Error::InvalidArgs(err.to_string()))?;
+    ) -> Result<(), HelperError> {
+        let args =
+            ops::eopkg_args(&op).map_err(|err| HelperError::InvalidRequest(err.to_string()))?;
         self.execute(conn, header, emitter, EOPKG, args, Vec::new())
             .await
     }
@@ -126,25 +143,22 @@ impl Helper {
         binary: &str,
         args: Vec<String>,
         files: Vec<String>,
-    ) -> fdo::Result<()> {
+    ) -> Result<(), HelperError> {
         self.touch();
         if !std::path::Path::new(binary).exists() {
-            return Err(fdo::Error::NotSupported(format!(
-                "{binary} no existe en este sistema"
-            )));
+            return Err(HelperError::ToolMissing(binary.into()));
         }
         self.authorize(conn, header).await?;
 
         let _guard = self
             .busy
             .try_lock()
-            .map_err(|_| fdo::Error::Failed("ya hay una transacción en curso".into()))?;
+            .map_err(|_| HelperError::Busy(String::new()))?;
         if binary == PACMAN && std::path::Path::new(PACMAN_LOCK).exists() {
-            return Err(fdo::Error::Failed(format!(
-                "pacman está ocupado ({PACMAN_LOCK} existe): espera a que termine la otra operación"
-            )));
+            return Err(HelperError::PacmanLocked(PACMAN_LOCK.into()));
         }
-        ops::check_files_exist(&files).map_err(|err| fdo::Error::InvalidArgs(err.to_string()))?;
+        ops::check_files_exist(&files)
+            .map_err(|err| HelperError::InvalidRequest(err.to_string()))?;
 
         let result = run_command(binary, &args, emitter).await;
         self.touch();
@@ -165,7 +179,7 @@ async fn run_command(
     binary: &str,
     args: &[String],
     emitter: &SignalEmitter<'_>,
-) -> fdo::Result<()> {
+) -> Result<(), HelperError> {
     let mut child = Command::new(binary)
         .args(args)
         .env_clear()
@@ -176,7 +190,7 @@ async fn run_command(
         .stderr(Stdio::piped())
         .kill_on_drop(false)
         .spawn()
-        .map_err(|err| fdo::Error::Failed(format!("no se pudo ejecutar {binary}: {err}")))?;
+        .map_err(|err| HelperError::Spawn(format!("{binary}\t{err}")))?;
 
     let (tx, mut rx) = mpsc::unbounded_channel();
     if let Some(stdout) = child.stdout.take() {
@@ -202,13 +216,14 @@ async fn run_command(
     let status = child
         .wait()
         .await
-        .map_err(|err| fdo::Error::Failed(format!("{binary}: {err}")))?;
+        .map_err(|err| HelperError::Spawn(format!("{binary}\t{err}")))?;
     if status.success() {
         Ok(())
     } else {
-        Err(fdo::Error::Failed(format!(
-            "{binary} terminó con {status}:\n{}",
-            tail.join("\n")
+        Err(HelperError::CommandFailed(errors::encode_failure(
+            binary,
+            &status.to_string(),
+            &tail,
         )))
     }
 }
@@ -224,7 +239,7 @@ impl Helper {
         names: Vec<String>,
         as_deps: bool,
         allow_removals: bool,
-    ) -> fdo::Result<()> {
+    ) -> Result<(), HelperError> {
         self.run(
             conn,
             &header,
@@ -242,7 +257,7 @@ impl Helper {
         #[zbus(connection)] conn: &Connection,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
         names: Vec<String>,
-    ) -> fdo::Result<()> {
+    ) -> Result<(), HelperError> {
         self.run(conn, &header, &emitter, Op::Remove { names }, false)
             .await
     }
@@ -255,7 +270,7 @@ impl Helper {
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
         ignore: Vec<String>,
         allow_removals: bool,
-    ) -> fdo::Result<()> {
+    ) -> Result<(), HelperError> {
         self.run(
             conn,
             &header,
@@ -275,7 +290,7 @@ impl Helper {
         paths: Vec<String>,
         as_deps: bool,
         allow_removals: bool,
-    ) -> fdo::Result<()> {
+    ) -> Result<(), HelperError> {
         self.run(
             conn,
             &header,
@@ -292,7 +307,7 @@ impl Helper {
         #[zbus(header)] header: Header<'_>,
         #[zbus(connection)] conn: &Connection,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
-    ) -> fdo::Result<()> {
+    ) -> Result<(), HelperError> {
         self.run_eopkg(conn, &header, &emitter, EopkgOp::Sync).await
     }
 
@@ -303,7 +318,7 @@ impl Helper {
         #[zbus(connection)] conn: &Connection,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
         names: Vec<String>,
-    ) -> fdo::Result<()> {
+    ) -> Result<(), HelperError> {
         self.run_eopkg(conn, &header, &emitter, EopkgOp::Install { names })
             .await
     }
@@ -315,7 +330,7 @@ impl Helper {
         #[zbus(connection)] conn: &Connection,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
         names: Vec<String>,
-    ) -> fdo::Result<()> {
+    ) -> Result<(), HelperError> {
         self.run_eopkg(conn, &header, &emitter, EopkgOp::Remove { names })
             .await
     }
@@ -327,7 +342,7 @@ impl Helper {
         #[zbus(connection)] conn: &Connection,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
         names: Vec<String>,
-    ) -> fdo::Result<()> {
+    ) -> Result<(), HelperError> {
         self.run_eopkg(conn, &header, &emitter, EopkgOp::Upgrade { names })
             .await
     }
@@ -379,6 +394,46 @@ async fn main() -> ExitCode {
             .unwrap_or(IDLE_EXIT);
         if idle >= IDLE_EXIT && busy.try_lock().is_ok() {
             return ExitCode::SUCCESS;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zbus::DBusError;
+
+    /// El cliente reconoce los errores por nombre: los del helper tienen que ser los de `errors`.
+    #[test]
+    fn error_names_match_the_shared_constants() {
+        let cases = [
+            (HelperError::Busy(String::new()), errors::BUSY),
+            (
+                HelperError::PacmanLocked(String::new()),
+                errors::PACMAN_LOCKED,
+            ),
+            (
+                HelperError::ToolMissing(String::new()),
+                errors::TOOL_MISSING,
+            ),
+            (
+                HelperError::NotAuthorized(String::new()),
+                errors::NOT_AUTHORIZED,
+            ),
+            (HelperError::Polkit(String::new()), errors::POLKIT),
+            (
+                HelperError::InvalidRequest(String::new()),
+                errors::INVALID_REQUEST,
+            ),
+            (HelperError::Spawn(String::new()), errors::SPAWN),
+            (
+                HelperError::CommandFailed(String::new()),
+                errors::COMMAND_FAILED,
+            ),
+        ];
+        for (error, name) in cases {
+            assert_eq!(error.name().as_str(), name);
+            assert!(name.starts_with(errors::PREFIX));
         }
     }
 }

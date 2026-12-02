@@ -7,7 +7,7 @@ error-gem-disabled = die Quelle { $gem } ist deaktiviert
 error-package-not-found = Paket nicht gefunden: { $package }
 error-cancelled = der Vorgang wurde abgebrochen
 error-offline = keine Internetverbindung
-error-permission-denied = Zugriff verweigert
+error-permission-denied = Zugriff verweigert: das Passwort wurde abgebrochen oder in der Sitzung läuft kein polkit-Agent
 error-command-failed = der Befehl { $command } ist fehlgeschlagen: { $message }
 error-no-ignore-updates = { $gem } unterstützt das Ignorieren von Aktualisierungen nicht
 error-no-downgrade = { $gem } unterstützt keine Rückkehr zu einer früheren Version
@@ -216,3 +216,11 @@ tray-usage =
       --interval MINUTEN  wie oft nach Aktualisierungen gesucht wird (sonst `updates.check_interval`
                           aus ~/.config/gekko-bauh/config.toml, oder 5)
       --no-notify         nur das Symbol, keine Desktop-Benachrichtigungen (sonst `updates.notifications`)
+
+## Fehler des Root-Helfers
+
+helper-busy = der Helfer führt bereits einen anderen Vorgang aus; warte, bis er fertig ist
+helper-pacman-locked = pacman ist beschäftigt (/var/lib/pacman/db.lck existiert): warte, bis der andere Vorgang fertig ist
+helper-polkit-failed = polkit hat nicht geantwortet: { $error }
+helper-invalid-request = der Helfer hat die Anfrage abgelehnt: { $detail }
+helper-spawn-failed = konnte nicht ausgeführt werden: { $error }

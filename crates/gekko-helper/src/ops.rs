@@ -44,12 +44,12 @@ pub enum OpError {
 impl fmt::Display for OpError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            OpError::NoTargets => write!(f, "no se indicó ningún paquete"),
+            OpError::NoTargets => write!(f, "no targets"),
             OpError::TooManyTargets(n) => {
-                write!(f, "demasiados paquetes ({n}; máximo {MAX_TARGETS})")
+                write!(f, "too many targets ({n}; at most {MAX_TARGETS})")
             }
-            OpError::InvalidName(name) => write!(f, "nombre de paquete no válido: {name:?}"),
-            OpError::InvalidPath(path) => write!(f, "ruta de paquete no válida: {path:?}"),
+            OpError::InvalidName(name) => write!(f, "invalid package name: {name:?}"),
+            OpError::InvalidPath(path) => write!(f, "invalid package path: {path:?}"),
         }
     }
 }
