@@ -3,6 +3,7 @@
 //! Lecturas con libflatpak (`refs`), búsqueda y transacciones con el ejecutable `flatpak` (`cli`).
 
 mod cli;
+mod icons;
 mod refs;
 
 use async_trait::async_trait;
@@ -75,7 +76,11 @@ fn to_package(r: &Installed) -> Package {
         },
         installed_version: Some(version.clone()),
         latest_version: Some(version),
-        icon: None,
+        // Los runtimes y extensiones no traen icono: no vale la pena buscarlo.
+        icon: r
+            .is_app
+            .then(|| icons::for_installed(r.scope, &r.id, &r.remote))
+            .flatten(),
         installed_size: Some(r.installed_size),
         ignored_updates: false,
     }
@@ -137,8 +142,8 @@ impl Gem for FlatpakGem {
                     display_name: hit.name,
                     summary: Some(hit.summary).filter(|s| !s.is_empty()),
                     installed_version: None,
+                    icon: icons::for_search_hit(&hit.id, remote),
                     latest_version: Some(hit.version).filter(|v| !v.is_empty()),
-                    icon: None,
                     installed_size: None,
                     ignored_updates: false,
                 }),

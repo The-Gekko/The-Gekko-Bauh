@@ -24,6 +24,8 @@ pub struct LocalPkg {
     pub repo_version: Option<String>,
     /// Trae algún `.desktop` en `usr/share/applications`.
     pub has_desktop_entry: bool,
+    /// `Icon=` de su `.desktop`: un nombre del tema de iconos (`firefox`) o una ruta absoluta.
+    pub icon: Option<String>,
 }
 
 /// Paquete de un repositorio de pacman.
@@ -160,10 +162,37 @@ fn size(bytes: i64) -> u64 {
     u64::try_from(bytes).unwrap_or(0)
 }
 
-fn has_desktop_entry(pkg: &alpm::Package) -> bool {
-    pkg.files().files().iter().any(|file| {
-        let name = file.name();
-        name.starts_with(b"usr/share/applications/") && name.ends_with(b".desktop")
+/// Los `.desktop` del paquete, como rutas relativas a `/` (`usr/share/applications/x.desktop`).
+fn desktop_entries(pkg: &alpm::Package) -> impl Iterator<Item = &[u8]> {
+    pkg.files()
+        .files()
+        .iter()
+        .map(|file| file.name())
+        .filter(|name| name.starts_with(b"usr/share/applications/") && name.ends_with(b".desktop"))
+}
+
+/// `Icon=` de la sección `[Desktop Entry]` (las acciones y traducciones no cuentan).
+pub fn desktop_icon(text: &str) -> Option<String> {
+    let mut in_entry = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_entry = line == "[Desktop Entry]";
+        } else if in_entry
+            && let Some(value) = line.strip_prefix("Icon=")
+            && !value.trim().is_empty()
+        {
+            return Some(value.trim().to_owned());
+        }
+    }
+    None
+}
+
+/// Icono del primer `.desktop` del paquete que tenga uno.
+fn package_icon(pkg: &alpm::Package) -> Option<String> {
+    desktop_entries(pkg).find_map(|name| {
+        let path = std::path::Path::new("/").join(std::str::from_utf8(name).ok()?);
+        desktop_icon(&std::fs::read_to_string(path).ok()?)
     })
 }
 
@@ -177,7 +206,8 @@ fn local_pkg(pkg: &alpm::Package, in_repo: Option<&alpm::Package>) -> LocalPkg {
         installed_size: size(pkg.isize()),
         repo: in_repo.and_then(|p| p.db()).map(|db| db.name().to_string()),
         repo_version: in_repo.map(|p| p.version().to_string()),
-        has_desktop_entry: has_desktop_entry(pkg),
+        has_desktop_entry: desktop_entries(pkg).next().is_some(),
+        icon: package_icon(pkg),
     }
 }
 
@@ -276,5 +306,28 @@ mod sync_lock_tests {
         drop(first);
         assert!(claim_sync(&dir).unwrap().is_some());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod desktop_tests {
+    use super::desktop_icon;
+
+    #[test]
+    fn icon_from_the_desktop_entry_section_only() {
+        let text = "[Desktop Entry]\nName=Firefox\nIcon=firefox\n\n[Desktop Action new-window]\nIcon=otro\n";
+        assert_eq!(desktop_icon(text).as_deref(), Some("firefox"));
+        let action_first =
+            "[Desktop Action x]\nIcon=otro\n[Desktop Entry]\nIcon=/opt/app/icon.png\n";
+        assert_eq!(
+            desktop_icon(action_first).as_deref(),
+            Some("/opt/app/icon.png")
+        );
+        assert_eq!(desktop_icon("[Desktop Entry]\nIcon=\nName=x\n"), None);
+        assert_eq!(
+            desktop_icon("Icon=suelto\n"),
+            None,
+            "fuera de [Desktop Entry] no cuenta"
+        );
     }
 }

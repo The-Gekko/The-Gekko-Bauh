@@ -402,7 +402,7 @@ fn local_to_package(local: LocalPkg, aur: &HashMap<String, String>, ignored: boo
         kind: kind(&local.name, local.has_desktop_entry),
         installed_version: Some(local.version),
         latest_version: latest,
-        icon: None,
+        icon: local.icon,
         installed_size: Some(local.installed_size),
         ignored_updates: ignored,
     }
@@ -965,6 +965,7 @@ mod tests {
             repo: repo.map(|(r, _)| r.into()),
             repo_version: repo.map(|(_, v)| v.into()),
             has_desktop_entry: false,
+            icon: None,
         }
     }
 
@@ -1068,5 +1069,10 @@ mod tests {
         let backend = gekko_core::Backend::new(vec![std::sync::Arc::new(gem)]);
         let installed = backend.installed().await.expect("instalados");
         assert!(installed.iter().any(|p| p.id.name == "pacman"));
+        let with_icon: Vec<_> = installed.iter().filter(|p| p.icon.is_some()).collect();
+        println!("{} de {} con icono", with_icon.len(), installed.len());
+        for p in with_icon.iter().take(6) {
+            println!("  {} → {:?}", p.id.name, p.icon);
+        }
     }
 }

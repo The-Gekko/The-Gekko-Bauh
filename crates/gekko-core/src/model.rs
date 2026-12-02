@@ -90,7 +90,8 @@ pub struct Package {
     pub installed_version: Option<String>,
     /// Última versión disponible, si se conoce.
     pub latest_version: Option<String>,
-    /// URL o ruta local del icono, si existe.
+    /// Icono: una ruta absoluta a un archivo (`/var/lib/flatpak/…/org.x.App.png`) o, si no empieza
+    /// por `/`, un nombre del tema de iconos (`firefox`, sacado del `.desktop` en Arch).
     pub icon: Option<String>,
     /// Tamaño instalado en bytes, si se conoce.
     pub installed_size: Option<u64>,
