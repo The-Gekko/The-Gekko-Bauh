@@ -2,14 +2,9 @@
 # Contributor: Vinicius Moreira <vinicius_fmoreira@hotmail.com> (proyecto original «bauh»)
 
 # ─────────────────────────────────────────────────────────────────────────────
-#  gekko-bauh (Rust): paquete construido desde este mismo repositorio
+#  gekko-bauh: paquete -git, construido desde la rama master de GitHub
 #
-#    cd packaging/arch && makepkg -sic   (-c: no deja la copia de trabajo en src/)
-#
-#  Toma el último commit (no los cambios sin commitear) con git+file://, así que
-#  el PKGBUILD tiene que estar en packaging/arch de un clon del repo. Cuando el
-#  repo tenga remoto público, la fuente pasa a ser esa URL y el paquete sube al
-#  AUR tal cual.
+#    makepkg -sic   (-c: no deja la copia de trabajo en src/)
 #
 #  Reemplaza a la versión Python (mismo ejecutable, mismo icono, misma
 #  configuración en ~/.config/gekko-bauh): por eso provides/conflicts.
@@ -20,9 +15,9 @@
 
 pkgname=gekko-bauh-git
 _name=gekko-bauh
-pkgver=0.1.0.r69.g4a6f259
+pkgver=0.11.0
 pkgrel=1
-pkgdesc="Graphical package manager for Arch/AUR, Chaotic AUR, Flatpak and Solus (eopkg), written in Rust"
+pkgdesc="Graphical package manager for Arch/AUR, Flatpak, Solus (eopkg), AppImage and GitHub, written in Rust"
 arch=('x86_64' 'aarch64')
 url="https://github.com/The-Gekko/The-Gekko-Bauh"
 license=('GPL-3.0-or-later')
@@ -47,7 +42,7 @@ conflicts=("$_name")
 # el de Rust ya va en [profile.release]. Sin -debug: el release de Rust no deja símbolos que separar.
 options=('!lto' '!debug')
 
-source=("$_name::git+file://${startdir%/packaging/arch}")
+source=("$_name::git+https://github.com/The-Gekko/The-Gekko-Bauh.git")
 sha256sums=('SKIP')
 
 pkgver() {

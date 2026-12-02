@@ -14,14 +14,15 @@ Gestor gráfico de paquetes para Linux, escrito en Rust con GTK4. Junta en una s
 Incluye una bandeja que avisa de actualizaciones, una CLI y está traducido a 7 idiomas (catalán, alemán,
 inglés, español, francés, italiano y portugués).
 
-Es la reescritura en Rust de [The-Gekko-Bauh](https://github.com/The-Gekko/The-Gekko-Bauh) (Python + Qt),
-que a su vez parte de [bauh](https://github.com/vinifmor/bauh) de Vinicius Moreira.
+Hasta la versión 0.10.8 este proyecto fue una aplicación en Python + Qt (un fork de
+[bauh](https://github.com/vinifmor/bauh) de Vinicius Moreira). Desde la 0.11.0 está escrito en Rust; el código
+Python sigue en la rama [`legacy-python`](https://github.com/The-Gekko/The-Gekko-Bauh/tree/legacy-python).
 
 ## Instalación (Arch Linux)
 
 ```sh
-git clone <este repositorio> gekko-bauh
-cd gekko-bauh/packaging/arch
+git clone https://github.com/The-Gekko/The-Gekko-Bauh.git
+cd The-Gekko-Bauh/packaging/arch
 makepkg -sic
 ```
 
