@@ -23,7 +23,7 @@ jobs:
       TAG: ${{ github.event.inputs.tag || github.ref_name }}
     steps:
       - name: Dependencias
-        run: pacman -Syu --noconfirm --needed base-devel git rustup pkgconf gtk4 flatpak github-cli
+        run: pacman -Syu --noconfirm --needed base-devel pacman-contrib git rustup pkgconf gtk4 flatpak github-cli
 
       - uses: actions/checkout@v4
         with:
