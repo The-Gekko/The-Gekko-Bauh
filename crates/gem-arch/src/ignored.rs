@@ -9,10 +9,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 pub fn default_path() -> PathBuf {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    let base = gekko_core::dirs::config_home().unwrap_or_else(|| PathBuf::from("/tmp"));
     base.join("gekko-bauh")
         .join("arch")
         .join("updates_ignored.txt")

@@ -73,10 +73,7 @@ pub enum ConfigError {
 
 /// `$XDG_CONFIG_HOME/gekko-bauh` o `~/.config/gekko-bauh`.
 pub fn config_dir() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
+    let base = crate::dirs::config_home()?;
     Some(base.join("gekko-bauh"))
 }
 

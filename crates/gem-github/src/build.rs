@@ -197,12 +197,7 @@ impl Entry {
 }
 
 fn cache_root() -> PathBuf {
-    std::env::var_os("XDG_CACHE_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
-        .unwrap_or_else(|| PathBuf::from("/tmp"))
-        .join("gekko-bauh/github")
+    gekko_core::dirs::cache_home().join("gekko-bauh/github")
 }
 
 /// Donde `makepkg` deja paquetes, fuentes y `src/` de `dueño/repo` (la clave ya está validada).

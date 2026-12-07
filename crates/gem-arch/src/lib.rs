@@ -359,10 +359,7 @@ fn unavailable(err: DbError) -> Error {
 }
 
 fn cache_dir() -> PathBuf {
-    let base = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    let base = gekko_core::dirs::cache_home();
     base.join("gekko-bauh").join("alpm")
 }
 

@@ -20,6 +20,7 @@
 
 pub mod backend;
 pub mod config;
+pub mod dirs;
 pub mod error;
 pub mod event;
 pub mod gem;
