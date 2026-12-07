@@ -9,16 +9,17 @@ mod theme;
 
 use app::{AppInit, GekkoApp, PAGE_SIZE, build_appimage_file_dialog, build_package_row};
 use gekko_core::{
-    Backend, Config, ConfirmOption, ConfirmRequest, Error, Event, GemId, MessageLevel, Package,
-    PackageId, PackageKind, Query, RequestId, TaskId,
+    Backend, Config, ConfirmOption, ConfirmRequest, Error, Event, GemId, InfoField, MessageLevel,
+    Package, PackageId, PackageInfo, PackageKind, Query, RequestId, TaskId,
 };
 use gekko_i18n::t;
 use gtk4::prelude::{ButtonExt, CheckButtonExt, GtkWindowExt};
 use relm4::RelmApp;
 use state::{
     ConfirmOptionKind, UiState, build_confirm_response, classify_confirm_option, gems_to_config,
-    is_aur_package, is_pkgbuild_review, origin_badge_text, search_placeholder_text,
-    supports_package_history, translate_info_key, translate_info_key_for_gem,
+    info_update_url, is_aur_package, is_pkgbuild_review, origin_badge_text,
+    search_placeholder_text, supports_package_history, supports_update_url,
+    supports_upgrade_from_file, translate_info_key, translate_info_key_for_gem,
 };
 use std::cell::RefCell;
 use std::process::ExitCode;
@@ -319,6 +320,41 @@ async fn verify_mock_flows() -> gekko_core::Result<()> {
         "AppImageHub"
     );
     assert!(!supports_package_history(GemId::AppImage));
+    assert!(!t!("ui-btn-upgrade-from-file").is_empty());
+    let ai_installed_sample = Package {
+        id: PackageId::new(GemId::AppImage, "imported", "epic_games_launcher"),
+        display_name: "Epic Games Launcher".into(),
+        summary: None,
+        kind: PackageKind::App,
+        installed_version: Some("1.0".into()),
+        latest_version: Some("1.0".into()),
+        icon: None,
+        installed_size: None,
+        ignored_updates: false,
+    };
+    let ai_available_sample = Package {
+        id: PackageId::new(GemId::AppImage, "appimagehub", "Obsidian"),
+        installed_version: None,
+        ..ai_installed_sample.clone()
+    };
+    assert!(supports_upgrade_from_file(&ai_installed_sample));
+    assert!(!supports_upgrade_from_file(&ai_available_sample));
+    assert!(supports_update_url(&ai_installed_sample));
+    assert!(!supports_update_url(&ai_available_sample));
+    assert_eq!(translate_info_key("info.update_url"), t!("info-update-url"));
+    assert!(!t!("ui-update-url-save").is_empty());
+    assert!(!t!("ui-update-url-clear").is_empty());
+    let sample_info_url = PackageInfo {
+        fields: vec![InfoField {
+            key: "info.update_url".into(),
+            value: "https://example.com/App-x86_64.AppImage".into(),
+        }],
+        ..PackageInfo::default()
+    };
+    assert_eq!(
+        info_update_url(&sample_info_url),
+        Some("https://example.com/App-x86_64.AppImage")
+    );
     assert_eq!(translate_info_key("info.file"), t!("info-file"));
     assert_eq!(
         translate_info_key("info.update_source"),

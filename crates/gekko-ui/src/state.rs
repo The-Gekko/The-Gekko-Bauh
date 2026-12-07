@@ -501,6 +501,25 @@ pub fn supports_package_history(gem: GemId) -> bool {
     !matches!(gem, GemId::Eopkg | GemId::AppImage | GemId::Github)
 }
 
+/// Indica si el paquete soporta actualizarse desde un archivo local (`.AppImage` ya instalada).
+pub fn supports_upgrade_from_file(pkg: &Package) -> bool {
+    pkg.id.gem == GemId::AppImage && pkg.is_installed()
+}
+
+/// Indica si el paquete admite configurar una URL fija de actualización (`.AppImage` instalada).
+pub fn supports_update_url(pkg: &Package) -> bool {
+    pkg.id.gem == GemId::AppImage && pkg.is_installed()
+}
+
+/// Extrae el valor actual de `info.update_url` de `PackageInfo`, si existe y no está vacío.
+pub fn info_update_url(info: &PackageInfo) -> Option<&str> {
+    info.fields
+        .iter()
+        .find(|f| f.key == "info.update_url")
+        .map(|f| f.value.trim())
+        .filter(|v| !v.is_empty())
+}
+
 /// Indica si el paquete proviene directamente del AUR (`GemId::Arch` con `origin == "aur"`).
 pub fn is_aur_package(pkg: &Package) -> bool {
     pkg.id.gem == GemId::Arch && pkg.id.origin == "aur"
@@ -1421,17 +1440,34 @@ mod tests {
 
     #[test]
     fn appimage_origins_fields_and_history() {
+        use gekko_core::InfoField;
+
         assert_eq!(translate_info_key("info.file"), t!("info-file"));
         assert_eq!(
             translate_info_key("info.update_source"),
             t!("info-update-source")
         );
+        assert_eq!(translate_info_key("info.update_url"), t!("info-update-url"));
         assert_eq!(translate_info_key("info.categories"), t!("info-categories"));
 
         let es = gekko_i18n::Localizer::new("es");
         let en = gekko_i18n::Localizer::new("en");
         assert_eq!(es.format("info-categories", None), "Categorías");
         assert_eq!(en.format("info-categories", None), "Categories");
+        assert_eq!(es.format("info-update-url", None), "URL de actualización");
+        assert_eq!(en.format("info-update-url", None), "Update URL");
+        assert_eq!(es.format("ui-update-url-save", None), "Guardar");
+        assert_eq!(es.format("ui-update-url-clear", None), "Quitar");
+        assert_eq!(en.format("ui-update-url-save", None), "Save");
+        assert_eq!(en.format("ui-update-url-clear", None), "Remove");
+        assert_eq!(
+            es.format("ui-btn-upgrade-from-file", None),
+            "Actualizar desde archivo…"
+        );
+        assert_eq!(
+            en.format("ui-btn-upgrade-from-file", None),
+            "Update from file…"
+        );
 
         let std_id = PackageId::new(GemId::AppImage, "appimage", "localsend");
         let imp_id = PackageId::new(GemId::AppImage, "imported", "epic_games_launcher");
@@ -1445,6 +1481,47 @@ mod tests {
         assert!(is_appimagehub_package(&hub_id));
         assert!(!is_appimagehub_package(&std_id));
         assert!(!supports_package_history(GemId::AppImage));
+
+        let installed_ai = Package {
+            id: imp_id,
+            display_name: "Epic Games Launcher".into(),
+            summary: None,
+            kind: PackageKind::App,
+            installed_version: Some("1.0".into()),
+            latest_version: Some("1.0".into()),
+            icon: None,
+            installed_size: None,
+            ignored_updates: false,
+        };
+        let available_ai = Package {
+            id: hub_id,
+            installed_version: None,
+            ..installed_ai.clone()
+        };
+        let installed_arch = Package {
+            id: PackageId::new(GemId::Arch, "extra", "firefox"),
+            ..installed_ai.clone()
+        };
+        assert!(supports_upgrade_from_file(&installed_ai));
+        assert!(!supports_upgrade_from_file(&available_ai));
+        assert!(!supports_upgrade_from_file(&installed_arch));
+        assert!(supports_update_url(&installed_ai));
+        assert!(!supports_update_url(&available_ai));
+        assert!(!supports_update_url(&installed_arch));
+
+        let info_empty = PackageInfo::default();
+        assert_eq!(info_update_url(&info_empty), None);
+        let info_with_url = PackageInfo {
+            fields: vec![InfoField {
+                key: "info.update_url".into(),
+                value: " https://example.com/App-x86_64.AppImage ".into(),
+            }],
+            ..PackageInfo::default()
+        };
+        assert_eq!(
+            info_update_url(&info_with_url),
+            Some("https://example.com/App-x86_64.AppImage")
+        );
     }
 
     #[test]

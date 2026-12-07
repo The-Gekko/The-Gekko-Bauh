@@ -23,6 +23,14 @@ fn texture_cache() -> &'static Mutex<HashMap<String, Option<gdk::Texture>>> {
     TEXTURE_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Limpia la caché de texturas de iconos para que los iconos reemplazados en disco
+/// (p. ej. tras `upgrade_from_file`) se vuelvan a decodificar al refrescar la lista.
+pub fn invalidate_icon_cache() {
+    if let Ok(mut cache) = texture_cache().lock() {
+        cache.clear();
+    }
+}
+
 /// Tope de tamaño (8 MiB) y de entradas cacheadas en memoria para capturas remotas de la ficha.
 const MAX_SCREENSHOT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_CACHED_SCREENSHOTS: usize = 16;

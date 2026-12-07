@@ -1,13 +1,14 @@
 //! Ventana principal de `gekko-bauh` (GTK4 + relm4, con `gekko-gems` real o `--mock`).
 
 use crate::confirm::show_confirm_dialog;
-use crate::icons::{build_package_icon, build_screenshot_widget};
+use crate::icons::{build_package_icon, build_screenshot_widget, invalidate_icon_cache};
 use crate::settings::show_settings_dialog;
 use crate::state::{
     StatusFilter, UiState, format_appimage_origin, format_flatpak_origin, format_github_origin,
-    format_size, gems_changed, is_appimagehub_package, is_aur_package, is_imported_appimage,
-    kind_label, origin_badge_text, search_placeholder_text, short_technical_id,
-    supports_package_history, translate_info_key_for_gem,
+    format_size, gems_changed, info_update_url, is_appimagehub_package, is_aur_package,
+    is_imported_appimage, kind_label, origin_badge_text, search_placeholder_text,
+    short_technical_id, supports_package_history, supports_update_url, supports_upgrade_from_file,
+    translate_info_key, translate_info_key_for_gem,
 };
 use crate::theme::{ThemeMode, apply_theme, attach_provider};
 use gekko_core::{
@@ -51,6 +52,9 @@ pub struct GekkoApp {
     provider: gtk4::CssProvider,
     state: UiState,
     mutation_running: bool,
+    update_url_saving: Option<PackageId>,
+    update_url_draft: Option<(PackageId, String)>,
+    update_url_error: Option<(PackageId, String)>,
     log_visible: bool,
     search_seq: u64,
     visible_limit: usize,
@@ -78,6 +82,11 @@ pub enum AppInput {
         gem: GemId,
         path: PathBuf,
     },
+    OpenUpgradeAppImageFile(PackageId),
+    UpgradeFromFile {
+        id: PackageId,
+        path: PathBuf,
+    },
     Uninstall(PackageId),
     Upgrade(Vec<PackageId>),
     UpgradeAll,
@@ -92,6 +101,15 @@ pub enum AppInput {
     IgnoreUpdatesDone {
         id: PackageId,
         ignore: bool,
+        result: Result<(), Error>,
+    },
+    SetUpdateUrl {
+        id: PackageId,
+        url: Option<String>,
+    },
+    UpdateUrlDone {
+        id: PackageId,
+        cleared: bool,
         result: Result<(), Error>,
     },
     CancelActiveTask,
@@ -683,6 +701,9 @@ impl Component for GekkoApp {
             provider,
             state: UiState::new(theme_mode, palette.source_label),
             mutation_running: false,
+            update_url_saving: None,
+            update_url_draft: None,
+            update_url_error: None,
             log_visible: false,
             search_seq: 0,
             visible_limit: PAGE_SIZE,
@@ -793,6 +814,20 @@ impl Component for GekkoApp {
                 }
             }
             AppInput::SelectPackage(id) => {
+                if self
+                    .update_url_draft
+                    .as_ref()
+                    .is_some_and(|(pkg_id, _)| pkg_id != &id)
+                {
+                    self.update_url_draft = None;
+                }
+                if self
+                    .update_url_error
+                    .as_ref()
+                    .is_some_and(|(pkg_id, _)| pkg_id != &id)
+                {
+                    self.update_url_error = None;
+                }
                 self.state.selected_pkg = Some(id.clone());
                 self.state.selected_info = None;
                 self.state.selected_history.clear();
@@ -841,6 +876,37 @@ impl Component for GekkoApp {
                 let tx = sender.input_sender().clone();
                 tokio::spawn(async move {
                     let unsupported = finish_mutation(backend.install_file(gem, path).await).await;
+                    let _ = tx.send(AppInput::MutationDone(unsupported));
+                });
+            }
+            AppInput::OpenUpgradeAppImageFile(id) => {
+                if self.mutation_running {
+                    return;
+                }
+                let dialog = build_appimage_file_dialog();
+                dialog.set_title(&t!("ui-btn-upgrade-from-file"));
+                let tx = sender.input_sender().clone();
+                dialog.open(Some(root), gtk4::gio::Cancellable::NONE, move |res| {
+                    if let Ok(file) = res
+                        && let Some(path) = file.path()
+                    {
+                        let _ = tx.send(AppInput::UpgradeFromFile { id, path });
+                    }
+                });
+            }
+            AppInput::UpgradeFromFile { id, path } => {
+                if self.mutation_running {
+                    return;
+                }
+                self.mutation_running = true;
+                self.log_visible = true;
+                self.list_rev += 1;
+                self.inspector_rev += 1;
+                let backend = self.backend.clone();
+                let tx = sender.input_sender().clone();
+                tokio::spawn(async move {
+                    let unsupported =
+                        finish_mutation(backend.upgrade_from_file(id, path).await).await;
                     let _ = tx.send(AppInput::MutationDone(unsupported));
                 });
             }
@@ -928,6 +994,58 @@ impl Component for GekkoApp {
                     self.inspector_rev += 1;
                 }
             },
+            AppInput::SetUpdateUrl { id, url } => {
+                if self.update_url_saving.is_some() {
+                    return;
+                }
+                let normalized = url.map(|u| u.trim().to_owned()).filter(|u| !u.is_empty());
+                let cleared = normalized.is_none();
+                self.update_url_saving = Some(id.clone());
+                self.update_url_error = None;
+                if let Some(ref text) = normalized {
+                    self.update_url_draft = Some((id.clone(), text.clone()));
+                }
+                self.inspector_rev += 1;
+                let backend = self.backend.clone();
+                let tx = sender.input_sender().clone();
+                tokio::spawn(async move {
+                    let result = backend.set_update_url(&id, normalized).await;
+                    if result.is_ok() {
+                        let _ = gekko_helper::tray::request_recheck().await;
+                    }
+                    let _ = tx.send(AppInput::UpdateUrlDone {
+                        id,
+                        cleared,
+                        result,
+                    });
+                });
+            }
+            AppInput::UpdateUrlDone {
+                id,
+                cleared,
+                result,
+            } => {
+                if self.update_url_saving.as_ref() == Some(&id) {
+                    self.update_url_saving = None;
+                }
+                match result {
+                    Ok(()) => {
+                        self.update_url_error = None;
+                        if cleared {
+                            self.update_url_draft = Some((id.clone(), String::new()));
+                        }
+                        if self.state.selected_pkg.as_ref() == Some(&id) {
+                            self.spawn_load_details(id, &sender);
+                        }
+                        self.spawn_refresh(&sender);
+                        self.inspector_rev += 1;
+                    }
+                    Err(err) => {
+                        self.update_url_error = Some((id, err.to_string()));
+                        self.inspector_rev += 1;
+                    }
+                }
+            }
             AppInput::CancelActiveTask => {
                 if let Some(task_id) = self.state.current_task_id()
                     && self.backend.cancel(task_id)
@@ -1064,6 +1182,20 @@ impl Component for GekkoApp {
             }
             AppInput::DetailsLoaded { id, info, history } => {
                 if self.state.selected_pkg.as_ref() == Some(&id) {
+                    let saving_this = self.update_url_saving.as_ref() == Some(&id);
+                    let has_error_this = self
+                        .update_url_error
+                        .as_ref()
+                        .is_some_and(|(err_id, _)| err_id == &id);
+                    if !saving_this
+                        && !has_error_this
+                        && self
+                            .update_url_draft
+                            .as_ref()
+                            .is_some_and(|(d_id, _)| d_id == &id)
+                    {
+                        self.update_url_draft = None;
+                    }
                     self.state.selected_info = info;
                     self.state.selected_history = history;
                     self.inspector_rev += 1;
@@ -1071,6 +1203,7 @@ impl Component for GekkoApp {
             }
             AppInput::MutationDone(unsupported) => {
                 self.mutation_running = false;
+                invalidate_icon_cache();
                 if let Some(reason) = unsupported {
                     self.state
                         .record_unsupported_warning(t!("notice-warning-title"), &reason);
@@ -1078,6 +1211,7 @@ impl Component for GekkoApp {
                     self.logs_rev += 1;
                 }
                 self.list_rev += 1;
+                self.inspector_rev += 1;
                 self.spawn_refresh(&sender);
             }
             AppInput::BackendEvent(event) => {
@@ -1296,14 +1430,29 @@ impl Component for GekkoApp {
         // Ficha de información e historial
         if widgets.rendered_inspector_rev != self.inspector_rev {
             widgets.rendered_inspector_rev = self.inspector_rev;
-            render_inspector(
-                widgets,
-                self.state.selected_package(),
-                self.state.selected_info.as_ref(),
-                &self.state.selected_history,
-                self.mutation_running,
-                &sender,
-            );
+            let selected_pkg = self.state.selected_package();
+            let selected_id = selected_pkg.map(|p| &p.id);
+            let view = InspectorView {
+                pkg: selected_pkg,
+                info: self.state.selected_info.as_ref(),
+                history: &self.state.selected_history,
+                busy: self.mutation_running,
+                url_saving: selected_id
+                    .is_some_and(|id| self.update_url_saving.as_ref() == Some(id)),
+                url_draft: selected_id.and_then(|id| {
+                    self.update_url_draft
+                        .as_ref()
+                        .filter(|(pkg_id, _)| pkg_id == id)
+                        .map(|(_, text)| text.as_str())
+                }),
+                url_error: selected_id.and_then(|id| {
+                    self.update_url_error
+                        .as_ref()
+                        .filter(|(pkg_id, _)| pkg_id == id)
+                        .map(|(_, msg)| msg.as_str())
+                }),
+            };
+            render_inspector(widgets, &view, &sender);
         }
 
         // Barra de estado y progreso
@@ -1621,14 +1770,30 @@ fn build_load_more_row(
     row
 }
 
+struct InspectorView<'a> {
+    pkg: Option<&'a Package>,
+    info: Option<&'a PackageInfo>,
+    history: &'a [HistoryEntry],
+    busy: bool,
+    url_saving: bool,
+    url_draft: Option<&'a str>,
+    url_error: Option<&'a str>,
+}
+
 fn render_inspector(
     widgets: &AppWidgets,
-    pkg: Option<&Package>,
-    info: Option<&PackageInfo>,
-    history: &[HistoryEntry],
-    busy: bool,
+    view: &InspectorView<'_>,
     sender: &ComponentSender<GekkoApp>,
 ) {
+    let InspectorView {
+        pkg,
+        info,
+        history,
+        busy,
+        url_saving,
+        url_draft,
+        url_error,
+    } = *view;
     clear_box(&widgets.inspector_header);
     clear_box(&widgets.inspector_info_box);
     clear_box(&widgets.inspector_history_box);
@@ -1710,6 +1875,17 @@ fn render_inspector(
                 let _ = tx.send(AppInput::Upgrade(vec![id.clone()]));
             });
             action_row.append(&upd);
+        }
+        if supports_upgrade_from_file(pkg) {
+            let upd_file = gtk4::Button::with_label(&t!("ui-btn-upgrade-from-file"));
+            upd_file.add_css_class("gekko-btn");
+            upd_file.set_sensitive(!busy);
+            let id = pkg.id.clone();
+            let tx = sender.input_sender().clone();
+            upd_file.connect_clicked(move |_| {
+                let _ = tx.send(AppInput::OpenUpgradeAppImageFile(id.clone()));
+            });
+            action_row.append(&upd_file);
         }
         let rm = gtk4::Button::with_label(&t!("ui-btn-uninstall"));
         rm.add_css_class("gekko-btn-danger");
@@ -1802,6 +1978,9 @@ fn render_inspector(
             append_kv(&meta_card, &t!("ui-license"), license);
         }
         for field in &info.fields {
+            if pkg.id.gem == GemId::AppImage && field.key == "info.update_url" {
+                continue;
+            }
             let value = if pkg.id.gem == GemId::Flatpak && field.key == "info.origin" {
                 format_flatpak_origin(&field.value)
             } else if pkg.id.gem == GemId::AppImage && field.key == "info.origin" {
@@ -1824,6 +2003,117 @@ fn render_inspector(
         }
 
         widgets.inspector_info_box.append(&meta_card);
+
+        if supports_update_url(pkg) {
+            let url_card = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+            url_card.add_css_class("gekko-card");
+
+            let hdr_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+            hdr_row.set_valign(gtk4::Align::Center);
+            let hdr_lbl = gtk4::Label::new(Some(&translate_info_key("info.update_url")));
+            hdr_lbl.add_css_class("gekko-pkg-name");
+            hdr_lbl.set_halign(gtk4::Align::Start);
+            hdr_lbl.set_hexpand(true);
+            hdr_row.append(&hdr_lbl);
+
+            if url_saving {
+                let url_spinner = gtk4::Spinner::new();
+                url_spinner.set_valign(gtk4::Align::Center);
+                url_spinner.start();
+                hdr_row.append(&url_spinner);
+            }
+            url_card.append(&hdr_row);
+
+            let hint_lbl = gtk4::Label::new(Some(&t!("ui-update-url-hint")));
+            hint_lbl.add_css_class("gekko-subtitle");
+            hint_lbl.set_halign(gtk4::Align::Start);
+            hint_lbl.set_wrap(true);
+            hint_lbl.set_xalign(0.0);
+            url_card.append(&hint_lbl);
+
+            let saved_url = info_update_url(info);
+            let initial_url = url_draft.unwrap_or_else(|| saved_url.unwrap_or(""));
+            let editable = !url_saving && !busy;
+
+            let url_entry = gtk4::Entry::new();
+            url_entry.add_css_class("gekko-search");
+            url_entry.set_hexpand(true);
+            let placeholder = t!("ui-update-url-placeholder");
+            url_entry.set_placeholder_text(Some(&placeholder));
+            url_entry.set_text(initial_url);
+            url_entry.set_sensitive(editable);
+            url_card.append(&url_entry);
+
+            let btn_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+            let save_btn = gtk4::Button::with_label(&t!("ui-update-url-save"));
+            save_btn.add_css_class("gekko-btn-primary");
+            save_btn.set_sensitive(editable && !initial_url.trim().is_empty());
+
+            let clear_btn = gtk4::Button::with_label(&t!("ui-update-url-clear"));
+            clear_btn.add_css_class("gekko-btn");
+            clear_btn.set_sensitive(editable && saved_url.is_some());
+
+            {
+                let save_ref = save_btn.clone();
+                url_entry.connect_changed(move |entry| {
+                    save_ref.set_sensitive(editable && !entry.text().trim().is_empty());
+                });
+            }
+            {
+                let id = pkg.id.clone();
+                let entry_ref = url_entry.clone();
+                let tx = sender.input_sender().clone();
+                save_btn.connect_clicked(move |_| {
+                    let trimmed = entry_ref.text().trim().to_owned();
+                    if !trimmed.is_empty() {
+                        let _ = tx.send(AppInput::SetUpdateUrl {
+                            id: id.clone(),
+                            url: Some(trimmed),
+                        });
+                    }
+                });
+            }
+            {
+                let id = pkg.id.clone();
+                let tx = sender.input_sender().clone();
+                url_entry.connect_activate(move |entry| {
+                    let trimmed = entry.text().trim().to_owned();
+                    if !trimmed.is_empty() {
+                        let _ = tx.send(AppInput::SetUpdateUrl {
+                            id: id.clone(),
+                            url: Some(trimmed),
+                        });
+                    }
+                });
+            }
+            {
+                let id = pkg.id.clone();
+                let tx = sender.input_sender().clone();
+                clear_btn.connect_clicked(move |_| {
+                    let _ = tx.send(AppInput::SetUpdateUrl {
+                        id: id.clone(),
+                        url: None,
+                    });
+                });
+            }
+
+            btn_row.append(&save_btn);
+            btn_row.append(&clear_btn);
+            url_card.append(&btn_row);
+
+            if let Some(err_msg) = url_error {
+                let err_lbl = gtk4::Label::new(Some(err_msg));
+                err_lbl.add_css_class("gekko-banner-error");
+                err_lbl.set_halign(gtk4::Align::Fill);
+                err_lbl.set_wrap(true);
+                err_lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+                err_lbl.set_xalign(0.0);
+                err_lbl.set_selectable(true);
+                url_card.append(&err_lbl);
+            }
+
+            widgets.inspector_info_box.append(&url_card);
+        }
 
         if !info.screenshots.is_empty() {
             let shots_card = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
@@ -2067,8 +2357,9 @@ fn spawn_backend_listener(backend: &Backend, sender: &ComponentSender<GekkoApp>)
     });
 }
 
-/// Si una transacción (`install`, `uninstall`, `upgrade`, `downgrade`) termina bien,
-/// pide a la bandeja que vuelva a revisar actualizaciones (ignora `Ok(false)` o ausencia de bandeja).
+/// Si una transacción (`install`, `install_file`, `upgrade_from_file`, `uninstall`, `upgrade`,
+/// `downgrade`) termina bien, pide a la bandeja que vuelva a revisar actualizaciones (ignora
+/// `Ok(false)` o ausencia de bandeja).
 async fn finish_mutation(result: Result<(), Error>) -> Option<String> {
     match result {
         Ok(()) => {
