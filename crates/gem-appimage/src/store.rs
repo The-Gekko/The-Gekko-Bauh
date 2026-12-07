@@ -188,6 +188,36 @@ pub fn remove(installed: &Installed, apps_dir: &Path) -> std::io::Result<()> {
     std::fs::remove_dir_all(&installed.dir)
 }
 
+/// Pone `icon` en las líneas `Icon=` del `.desktop` (o la añade tras `[Desktop Entry]` si no hay).
+pub fn set_desktop_icon(entry: &Path, icon: &Path) -> std::io::Result<()> {
+    let text = match std::fs::read_to_string(entry) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err),
+    };
+    let line = format!("Icon={}", icon.to_string_lossy());
+    let has_icon = text.lines().any(|l| l.trim_start().starts_with("Icon="));
+    let mut out = String::with_capacity(text.len() + line.len());
+    for current in text.lines() {
+        if current.trim_start().starts_with("Icon=") {
+            out.push_str(&line);
+        } else {
+            out.push_str(current);
+        }
+        out.push('\n');
+        if !has_icon && current.trim() == "[Desktop Entry]" {
+            out.push_str(&line);
+            out.push('\n');
+        }
+    }
+    if out != text {
+        let tmp = entry.with_extension("desktop.tmp");
+        std::fs::write(&tmp, out)?;
+        std::fs::rename(tmp, entry)?;
+    }
+    Ok(())
+}
+
 /// Cambia la ruta del archivo en el `.desktop` (al actualizar, el nombre del archivo suele cambiar).
 pub fn retarget_desktop_entry(entry: &Path, old: &Path, new: &Path) -> std::io::Result<()> {
     let text = match std::fs::read_to_string(entry) {

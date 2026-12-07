@@ -265,6 +265,24 @@ impl Backend {
         .await
     }
 
+    /// Actualiza la instalada `id` con un archivo local (hoy, una `.AppImage` nueva).
+    pub async fn upgrade_from_file(&self, id: PackageId, path: std::path::PathBuf) -> Result<()> {
+        let gem = self.gem(id.gem)?;
+        let file = path
+            .file_name()
+            .map(|f| f.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let title = t!(
+            "task-upgrade-from-file",
+            name = id.name.as_str(),
+            file = file
+        );
+        self.run_task(title, |ctx| async move {
+            gem.upgrade_from_file(&id, &path, &ctx).await
+        })
+        .await
+    }
+
     /// Instala `version` (una de las que devuelve `history`) en lugar de la actual.
     pub async fn downgrade(&self, id: PackageId, version: String) -> Result<()> {
         let gem = self.gem(id.gem)?;

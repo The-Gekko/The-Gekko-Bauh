@@ -5,7 +5,7 @@
 //! - se **copia**, no se mueve: el archivo del usuario se queda donde estaba;
 //! - del interior solo se sacan el `.desktop` y el icono (`--appimage-extract <patrón>`), no todo.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 /// Sacar dos archivos de la AppImage es rápido; si su runtime se cuelga, no se espera para siempre.
@@ -20,7 +20,7 @@ pub struct Guess {
 }
 
 /// Partes que no son del nombre: arquitecturas y sistemas.
-fn is_platform(token: &str) -> bool {
+pub fn is_platform(token: &str) -> bool {
     matches!(
         token.to_ascii_lowercase().as_str(),
         "x86_64"
@@ -204,16 +204,76 @@ pub async fn extract(appimage: &Path, pattern: &str, work: &Path) -> bool {
     )
 }
 
+/// Valor de `key` en el grupo `[Desktop Entry]`: no el de una acción (`[Desktop Action …]`) ni una
+/// variante por idioma (`Name[es]=`).
+fn desktop_entry_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    let mut in_main = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_main = line == "[Desktop Entry]";
+        } else if in_main
+            && let Some((k, v)) = line.split_once('=')
+            && k.trim_end() == key
+        {
+            return Some(v.trim()).filter(|v| !v.is_empty());
+        }
+    }
+    None
+}
+
+/// Un texto del `.desktop` que se puede guardar y mostrar tal cual: corto y sin controles.
+fn plain(value: &str, max: usize) -> Option<String> {
+    (value.chars().count() <= max && !value.chars().any(char::is_control)).then(|| value.to_owned())
+}
+
+/// El `Icon=` del grupo `[Desktop Entry]` (un nombre de tema o una ruta).
+pub fn desktop_icon_name(text: &str) -> Option<String> {
+    desktop_entry_value(text, "Icon").map(str::to_owned)
+}
+
+/// Nombre y versión que declara la propia AppImage en su `.desktop` (`Name=` y
+/// `X-AppImage-Version=`): mejores que lo que se deduce del nombre del archivo.
+pub fn desktop_metadata(text: &str) -> (Option<String>, Option<String>) {
+    let name = desktop_entry_value(text, "Name").and_then(|v| plain(v, 80));
+    let version = desktop_entry_value(text, "X-AppImage-Version")
+        .and_then(|v| plain(v, 40))
+        .filter(|v| !is_platform(v));
+    (name, version)
+}
+
 /// El `.desktop` de la raíz de lo extraído (el que define la AppImage).
 pub fn top_level_desktop(root: &Path) -> Option<PathBuf> {
     let mut found: Vec<PathBuf> = std::fs::read_dir(root)
         .ok()?
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|e| e == "desktop") && p.is_file())
+        .filter(|p| {
+            p.extension().is_some_and(|e| e == "desktop")
+                && std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file() || m.is_symlink())
+        })
         .collect();
     found.sort();
     found.into_iter().next()
+}
+
+/// Si `entry` es un enlace (muchas AppImage enlazan su `.desktop` a `usr/share/applications/…`), la
+/// ruta relativa a la que apunta, solo si no sale de lo extraído: ni absoluta ni con `..`.
+pub fn link_inside(entry: &Path) -> Option<PathBuf> {
+    let target = std::fs::read_link(entry).ok()?;
+    target
+        .components()
+        .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+        .then_some(target)
+}
+
+/// Lee `root/rel` (hasta `max` bytes) si, resueltos todos los enlaces, sigue dentro de `root`.
+pub fn read_inside(root: &Path, rel: &Path, max: u64) -> Option<Vec<u8>> {
+    let root = std::fs::canonicalize(root).ok()?;
+    let path = std::fs::canonicalize(root.join(rel)).ok()?;
+    let meta = std::fs::metadata(&path).ok()?;
+    (path.starts_with(&root) && meta.is_file() && meta.len() <= max)
+        .then(|| std::fs::read(path).ok())
+        .flatten()
 }
 
 #[cfg(test)]
@@ -260,6 +320,69 @@ mod tests {
         assert_eq!(guess("123.AppImage"), ("123".into(), None));
         assert_eq!(guess_from_file_name("app.tar.gz"), None);
         assert_eq!(guess_from_file_name(".AppImage"), None);
+    }
+
+    #[test]
+    fn metadata_comes_from_the_main_desktop_group() {
+        let text = "[Desktop Entry]\nName[es]=Discordia\nName=Discord Phoenix\nX-AppImage-Version=0.1.0.2383\n\n[Desktop Action new]\nName=Nueva ventana\n";
+        assert_eq!(
+            desktop_metadata(text),
+            (Some("Discord Phoenix".into()), Some("0.1.0.2383".into()))
+        );
+        let only_action = "[Desktop Action x]\nName=Acción\n[Desktop Entry]\nExec=app\n";
+        assert_eq!(desktop_metadata(only_action), (None, None));
+        let odd = "[Desktop Entry]\nName=\nX-AppImage-Version=x86_64\n";
+        assert_eq!(
+            desktop_metadata(odd),
+            (None, None),
+            "vacío o plataforma no cuentan"
+        );
+        let long = format!("[Desktop Entry]\nName={}\n", "a".repeat(81));
+        assert_eq!(desktop_metadata(&long).0, None);
+    }
+
+    #[test]
+    fn desktop_links_are_followed_only_inside_the_image() {
+        let base = std::env::temp_dir().join(format!("gekko-links-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("squashfs-root");
+        std::fs::create_dir_all(root.join("usr/share/applications")).unwrap();
+        std::fs::write(
+            root.join("usr/share/applications/app.desktop"),
+            "[Desktop Entry]\n",
+        )
+        .unwrap();
+        std::fs::write(base.join("fuera.desktop"), "secreto").unwrap();
+        let link = |name: &str, target: &str| {
+            let entry = root.join(name);
+            std::os::unix::fs::symlink(target, &entry).unwrap();
+            entry
+        };
+        let good = link("app.desktop", "usr/share/applications/app.desktop");
+        let up = link("sube.desktop", "../fuera.desktop");
+        let abs = link("abs.desktop", "/etc/hostname");
+
+        assert_eq!(
+            top_level_desktop(&root),
+            Some(abs.clone()),
+            "los enlaces cuentan"
+        );
+        let rel = link_inside(&good).unwrap();
+        assert_eq!(
+            read_inside(&root, &rel, 1024).as_deref(),
+            Some(&b"[Desktop Entry]\n"[..])
+        );
+        assert_eq!(
+            read_inside(&root, &rel, 4),
+            None,
+            "más grande que el límite"
+        );
+        assert_eq!(link_inside(&up), None);
+        assert_eq!(link_inside(&abs), None);
+        // Leído por su nombre, un enlace que sale de la raíz tampoco se sigue.
+        assert_eq!(read_inside(&root, Path::new("sube.desktop"), 1024), None);
+        assert_eq!(read_inside(&root, Path::new("abs.desktop"), 1024), None);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

@@ -247,6 +247,21 @@ pub trait Gem: Send + Sync {
         )))
     }
 
+    /// Reemplaza la instalada `id` con un archivo que eligió el usuario (la versión nueva de una
+    /// `.AppImage` bajada a mano). La gem valida la ruta y conserva lanzador, icono y comando.
+    async fn upgrade_from_file(
+        &self,
+        id: &PackageId,
+        path: &std::path::Path,
+        ctx: &TaskContext,
+    ) -> Result<()> {
+        let _ = (id, path, ctx);
+        Err(Error::Unsupported(t!(
+            "error-no-upgrade-from-file",
+            gem = self.id().to_string()
+        )))
+    }
+
     /// Instala una versión anterior, de las que devuelve `history`.
     async fn downgrade(&self, id: &PackageId, version: &str, ctx: &TaskContext) -> Result<()> {
         let _ = (id, version, ctx);

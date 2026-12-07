@@ -94,6 +94,10 @@ async fn main() -> ExitCode {
                 None => not_found(gem),
             }
         }
+        [cmd, name, file] if cmd == "upgrade-file" => match find(&backend, name).await {
+            Some(id) => backend.upgrade_from_file(id, file.into()).await,
+            None => not_found(name),
+        },
         [cmd, name, version] if cmd == "downgrade" => match find(&backend, name).await {
             Some(id) => backend.downgrade(id, version.clone()).await,
             None => not_found(name),

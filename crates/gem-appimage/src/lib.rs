@@ -17,6 +17,7 @@ mod catalog;
 mod elf;
 mod ignored;
 mod import;
+mod local;
 mod remote;
 mod store;
 mod update;
@@ -157,7 +158,7 @@ impl AppImageGem {
             record.version = Some(published.version.clone());
             record.url_download = Some(published.download_url.clone());
             let categories = item.category_names();
-            integrate(&dir, &file, record, &categories, &entry_path, &apps, ctx).await
+            integrate(&dir, &file, record, &categories, &apps, ctx).await
         }
         .await;
         if result.is_err() {
@@ -203,10 +204,12 @@ fn package_id(installed: &store::Installed) -> PackageId {
 }
 
 fn to_package(installed: &store::Installed, ignored: bool) -> Package {
+    // La versión Python llegó a guardar la arquitectura («x86_64») como versión.
     let version = installed
         .record
         .version
         .clone()
+        .filter(|v| !import::is_platform(v))
         .unwrap_or_else(|| "-".into());
     Package {
         id: package_id(installed),
@@ -447,35 +450,22 @@ fn human_size(bytes: u64) -> String {
 /// Saca el icono de lo extraído en `work`: `.DirIcon` (a menudo un symlink al PNG/SVG de verdad, que
 /// hay que extraer aparte) o, si no hay, `<Icon=>.png|svg` del `.desktop`.
 async fn extract_icon(file: &Path, work: &Path, desktop_icon: Option<&str>) -> Option<Vec<u8>> {
-    let squash = work.join("squashfs-root");
-    let mut candidates: Vec<String> = Vec::new();
-    if import::extract(file, ".DirIcon", work).await {
-        let dir_icon = squash.join(".DirIcon");
-        match std::fs::read_link(&dir_icon) {
-            Ok(target) => {
-                candidates.push(target.to_string_lossy().trim_start_matches("./").to_owned())
-            }
-            Err(_) => candidates.push(".DirIcon".into()),
-        }
+    let mut candidates: Vec<PathBuf> = vec![PathBuf::from(".DirIcon")];
+    import::extract(file, ".DirIcon", work).await;
+    // `.DirIcon` a veces enlaza a una ruta absoluta de la máquina donde se construyó; ese archivo
+    // suele estar en la raíz con el mismo nombre.
+    if let Ok(target) = std::fs::read_link(work.join("squashfs-root/.DirIcon"))
+        && target.is_absolute()
+        && let Some(name) = target.file_name()
+    {
+        candidates.push(PathBuf::from(name));
     }
-    if let Some(name) = desktop_icon.filter(|n| !n.contains('/')) {
-        candidates.push(format!("{name}.png"));
-        candidates.push(format!("{name}.svg"));
+    if let Some(name) = desktop_icon.filter(|n| !n.contains('/') && !n.starts_with('.')) {
+        candidates.push(PathBuf::from(format!("{name}.png")));
+        candidates.push(PathBuf::from(format!("{name}.svg")));
     }
     for candidate in candidates {
-        if candidate.contains("..") || candidate.starts_with('/') {
-            continue;
-        }
-        let path = squash.join(&candidate);
-        if !path.is_file() && !import::extract(file, &candidate, work).await {
-            continue;
-        }
-        let Ok(meta) = std::fs::metadata(&path) else {
-            continue;
-        };
-        if meta.is_file()
-            && meta.len() <= MAX_ICON_BYTES
-            && let Ok(bytes) = std::fs::read(&path)
+        if let Some(bytes) = local::read_member(file, work, &candidate, MAX_ICON_BYTES).await
             && import::icon_extension(&bytes).is_some()
         {
             return Some(bytes);
@@ -491,7 +481,6 @@ async fn integrate(
     installed_file: &Path,
     mut record: store::Record,
     categories: &[&str],
-    entry_path: &Path,
     apps: &Path,
     ctx: &TaskContext,
 ) -> Result<()> {
@@ -506,13 +495,8 @@ async fn integrate(
     ));
     let work = dir.join(".extract");
     std::fs::create_dir_all(&work).map_err(|err| io_err(&work, err))?;
-    import::extract(installed_file, "*.desktop", &work).await;
-    let desktop_text = import::top_level_desktop(&work.join("squashfs-root"))
-        .and_then(|p| std::fs::read_to_string(p).ok());
-    let desktop_icon = desktop_text.as_deref().and_then(|text| {
-        text.lines()
-            .find_map(|l| l.trim().strip_prefix("Icon=").map(|v| v.trim().to_owned()))
-    });
+    let desktop_text = local::embedded_desktop(installed_file, &work).await;
+    let desktop_icon = desktop_text.as_deref().and_then(import::desktop_icon_name);
     let icon_bytes = extract_icon(installed_file, &work, desktop_icon.as_deref()).await;
     let _ = std::fs::remove_dir_all(&work);
 
@@ -525,6 +509,11 @@ async fn integrate(
         }
         None => None,
     };
+    if record.imported
+        && let Some(text) = desktop_text.as_deref()
+    {
+        apply_desktop_metadata(&mut record, text, apps);
+    }
     let entry = match &desktop_text {
         Some(text) => import::rewrite_desktop_entry(text, installed_file, icon_path.as_deref()),
         None => {
@@ -532,8 +521,10 @@ async fn integrate(
             import::minimal_desktop_entry(&record.name, installed_file, icon_path.as_deref())
         }
     };
+    // Con el nombre ya decidido: desinstalar calcula la misma ruta desde `data.json`.
+    let entry_path = store::desktop_entry_path(apps, &record);
     std::fs::create_dir_all(apps).map_err(|err| io_err(apps, err))?;
-    std::fs::write(entry_path, entry).map_err(|err| io_err(entry_path, err))?;
+    std::fs::write(&entry_path, entry).map_err(|err| io_err(&entry_path, err))?;
 
     let dir_key = dir
         .file_name()
@@ -554,116 +545,34 @@ async fn integrate(
         "install_dir".into(),
         serde_json::Value::String(dir.to_string_lossy().into_owned()),
     );
-    store::write_record(dir, &record).map_err(|err| io_err(dir, err))?;
+    if let Err(err) = store::write_record(dir, &record) {
+        let _ = std::fs::remove_file(&entry_path);
+        if let Some(link) = &record.symlink {
+            let _ = std::fs::remove_file(link);
+        }
+        return Err(io_err(dir, err));
+    }
     Ok(())
 }
 
-/// Importa `path`: copia, lanzador, icono, symlink y `data.json` (ver `import.rs`).
-async fn import_file(path: &Path, ctx: &TaskContext) -> Result<()> {
-    let not_appimage = || {
-        Error::Other(gekko_i18n::t!(
-            "appimage-not-appimage",
-            file = path.display().to_string()
-        ))
-    };
-    let meta = std::fs::metadata(path).map_err(|err| io_err(path, err))?;
-    if !meta.is_file() {
-        return Err(not_appimage());
+/// Lo importado toma nombre y versión de su `.desktop`. El nombre solo si su lanzador no choca con
+/// el de otra instalada.
+fn apply_desktop_metadata(record: &mut store::Record, desktop: &str, apps: &Path) {
+    let (name, version) = import::desktop_metadata(desktop);
+    if let Some(version) = version {
+        record.version = Some(version);
     }
-    let file_name = path
-        .file_name()
-        .and_then(|f| f.to_str())
-        .ok_or_else(not_appimage)?
-        .to_owned();
-    let guess = import::guess_from_file_name(&file_name).ok_or_else(not_appimage)?;
-    let mut magic = [0u8; 4];
-    std::io::Read::read_exact(
-        &mut std::fs::File::open(path).map_err(|err| io_err(path, err))?,
-        &mut magic,
-    )
-    .map_err(|_| not_appimage())?;
-    if &magic != b"\x7fELF" {
-        return Err(not_appimage());
-    }
-
-    let root = root()?;
-    let apps = apps_dir()?;
-    let key = clean_name(&guess.name);
-    if !store::valid_key(&key) {
-        return Err(not_appimage());
-    }
-    let record = store::Record {
-        name: guess.name.clone(),
-        version: guess.version.clone(),
-        imported: true,
-        ..store::Record::default()
-    };
-    let entry_path = store::desktop_entry_path(&apps, &record);
-    if entry_path.exists() {
-        return Err(Error::Other(gekko_i18n::t!(
-            "appimage-already-imported",
-            name = guess.name.as_str()
-        )));
-    }
-    let dir = import::unique_dir(&root, &key);
-
-    let answer = ctx
-        .confirm(
-            gekko_i18n::t!("appimage-import-title", name = guess.name.as_str()),
-            gekko_i18n::t!(
-                "appimage-import-body",
-                file = file_name.as_str(),
-                size = human_size(meta.len()),
-                dir = dir.display().to_string(),
-                version = guess.version.clone().unwrap_or_else(|| "-".into())
-            ),
-            Vec::new(),
-            false,
-        )
-        .await?;
-    if !answer.accepted {
-        return Err(Error::Cancelled);
-    }
-
-    std::fs::create_dir_all(&dir).map_err(|err| io_err(&dir, err))?;
-    let result = async {
-        let installed_file = dir.join(&file_name);
-        ctx.substatus(gekko_i18n::t!(
-            "appimage-copying",
-            file = file_name.as_str()
-        ));
-        tokio::fs::copy(path, &installed_file)
-            .await
-            .map_err(|err| io_err(&installed_file, err))?;
+    if let Some(name) = name.filter(|n| *n != record.name) {
+        let renamed = store::Record {
+            name,
+            ..store::Record::default()
+        };
+        if store::valid_key(&clean_name(&renamed.name))
+            && !store::desktop_entry_path(apps, &renamed).exists()
         {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&installed_file, std::fs::Permissions::from_mode(0o755))
-                .map_err(|err| io_err(&installed_file, err))?;
+            record.name = renamed.name;
         }
-
-        integrate(
-            &dir,
-            &installed_file,
-            record,
-            &["Imported"],
-            &entry_path,
-            &apps,
-            ctx,
-        )
-        .await?;
-        ctx.log(gekko_i18n::t!(
-            "appimage-imported",
-            name = guess.name.as_str()
-        ));
-        Ok(())
     }
-    .await;
-    if result.is_err() {
-        // Nada a medias: ni el directorio ni el lanzador.
-        let _ = std::fs::remove_dir_all(&dir);
-        let _ = std::fs::remove_file(&entry_path);
-    }
-    result
 }
 
 #[async_trait]
@@ -698,7 +607,9 @@ impl Gem for AppImageGem {
         let mut found: Vec<Package> = installed
             .into_iter()
             .filter(|p| {
+                // También por su id (el directorio), que puede no coincidir con el nombre visible.
                 p.display_name.to_lowercase().contains(&text)
+                    || p.id.name.to_lowercase().contains(&text)
                     || p.summary
                         .as_deref()
                         .is_some_and(|s| s.to_lowercase().contains(&text))
@@ -876,7 +787,21 @@ impl Gem for AppImageGem {
     }
 
     async fn install_file(&self, path: &Path, ctx: &TaskContext) -> Result<()> {
-        import_file(path, ctx).await
+        local::import_file(path, ctx).await
+    }
+
+    async fn upgrade_from_file(
+        &self,
+        id: &PackageId,
+        path: &Path,
+        ctx: &TaskContext,
+    ) -> Result<()> {
+        let installed = find(id)?;
+        ctx.status(gekko_i18n::t!(
+            "status-upgrading-name",
+            name = installed.record.name.as_str()
+        ));
+        local::replace_with_file(installed, path, ctx).await
     }
 
     async fn set_ignore_updates(&self, id: &PackageId, ignore: bool) -> Result<()> {

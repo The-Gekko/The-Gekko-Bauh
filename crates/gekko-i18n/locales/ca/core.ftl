@@ -202,7 +202,7 @@ arch-aur-no-pkgbuild = { $name }: el repositori de l'AUR no té PKGBUILD
 
 ## CLI
 
-cli-usage = ús: gekko-bauh-cli [--mock] <search TEXT | installed | updates | install [ORIGEN/]NOM | remove NOM | upgrade [NOM...] | history NOM | downgrade NOM VERSIÓ | install-file appimage FILE>
+cli-usage = ús: gekko-bauh-cli [--mock] <search TEXT | installed | updates | install [ORIGEN/]NOM | remove NOM | upgrade [NOM...] | history NOM | downgrade NOM VERSIÓ | install-file appimage FILE | upgrade-file NOM FILE>
 cli-nothing-to-apply = no hi ha actualitzacions per aplicar
 cli-package-not-found = no s'ha trobat el paquet { $name }
 cli-continue = Continuar? [s/N]
@@ -271,3 +271,13 @@ github-rebuild-body =
 appimage-catalog-failed = no s'ha pogut llegir el catàleg d'AppImageHub: { $error }
 appimage-not-in-catalog = { $name } no és al catàleg d'AppImageHub
 appimage-no-asset = l'últim llançament de { $repo } no porta cap AppImage per a { $arch }
+
+# Actualizar una instalada desde un archivo
+error-no-upgrade-from-file = { $gem } no pot actualitzar des d'un fitxer
+task-upgrade-from-file = Actualitzant { $name } des de { $file }
+appimage-upgrade-file-title = Actualitza { $name } des d'un fitxer
+appimage-upgrade-file-body = { $file } ({ $size }) substituirà la versió instal·lada ({ $version }). Es conserven el llançador i l'ordre; la icona es pren del fitxer nou. El fitxer original es queda on és.
+appimage-upgrade-file-other-title = És { $name }?
+appimage-upgrade-file-other-body = El fitxer diu que és «{ $found }», però estàs actualitzant «{ $name }». Vols substituir-la igualment?
+appimage-upgrade-file-same = { $file } ja és el fitxer instal·lat
+appimage-updated-from-to = { $name } actualitzada: { $from } → { $to }

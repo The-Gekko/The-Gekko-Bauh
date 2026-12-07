@@ -202,7 +202,7 @@ arch-aur-no-pkgbuild = { $name }: o repositório do AUR não tem PKGBUILD
 
 ## CLI
 
-cli-usage = uso: gekko-bauh-cli [--mock] <search TEXTO | installed | updates | install [ORIGEM/]NOME | remove NOME | upgrade [NOME...] | history NOME | downgrade NOME VERSÃO | install-file appimage FILE>
+cli-usage = uso: gekko-bauh-cli [--mock] <search TEXTO | installed | updates | install [ORIGEM/]NOME | remove NOME | upgrade [NOME...] | history NOME | downgrade NOME VERSÃO | install-file appimage FILE | upgrade-file NOME FILE>
 cli-nothing-to-apply = não há atualizações para aplicar
 cli-package-not-found = pacote não encontrado: { $name }
 cli-continue = Continuar? [s/N]
@@ -271,3 +271,13 @@ github-rebuild-body =
 appimage-catalog-failed = não foi possível ler o catálogo do AppImageHub: { $error }
 appimage-not-in-catalog = { $name } não está no catálogo do AppImageHub
 appimage-no-asset = a última versão de { $repo } não traz AppImage para { $arch }
+
+# Actualizar una instalada desde un archivo
+error-no-upgrade-from-file = { $gem } não pode atualizar a partir de um arquivo
+task-upgrade-from-file = Atualizando { $name } a partir de { $file }
+appimage-upgrade-file-title = Atualizar { $name } a partir de um arquivo
+appimage-upgrade-file-body = { $file } ({ $size }) substituirá a versão instalada ({ $version }). O lançador e o comando são mantidos; o ícone é obtido do novo arquivo. O arquivo original fica onde está.
+appimage-upgrade-file-other-title = É { $name }?
+appimage-upgrade-file-other-body = O arquivo diz ser “{ $found }”, mas você está atualizando “{ $name }”. Substituir mesmo assim?
+appimage-upgrade-file-same = { $file } já é o arquivo instalado
+appimage-updated-from-to = { $name } atualizada: { $from } → { $to }

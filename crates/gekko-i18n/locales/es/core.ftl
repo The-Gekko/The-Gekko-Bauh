@@ -209,7 +209,7 @@ value-yes = sí
 
 ## CLI
 
-cli-usage = uso: gekko-bauh-cli [--mock] <search TEXTO | installed | updates | install [ORIGEN/]NOMBRE | remove NOMBRE | upgrade [NOMBRE...] | history NOMBRE | downgrade NOMBRE VERSION | install-file appimage FILE>
+cli-usage = uso: gekko-bauh-cli [--mock] <search TEXTO | installed | updates | install [ORIGEN/]NOMBRE | remove NOMBRE | upgrade [NOMBRE...] | history NOMBRE | downgrade NOMBRE VERSION | install-file appimage FILE | upgrade-file NOMBRE FILE>
 cli-nothing-to-apply = no hay actualizaciones que aplicar
 cli-package-not-found = no se encontró el paquete { $name }
 cli-continue = ¿Continuar? [s/N]
@@ -269,3 +269,13 @@ github-rebuild-body =
 appimage-catalog-failed = no se pudo leer el catálogo de AppImageHub: { $error }
 appimage-not-in-catalog = { $name } no está en el catálogo de AppImageHub
 appimage-no-asset = el último release de { $repo } no trae AppImage para { $arch }
+
+# Actualizar una instalada desde un archivo
+error-no-upgrade-from-file = { $gem } no puede actualizar desde un archivo
+task-upgrade-from-file = Actualizando { $name } desde { $file }
+appimage-upgrade-file-title = Actualizar { $name } desde un archivo
+appimage-upgrade-file-body = { $file } ({ $size }) reemplazará a la versión instalada ({ $version }). Se conservan el lanzador y el comando; el icono se toma del archivo nuevo. El archivo original se queda donde está.
+appimage-upgrade-file-other-title = ¿Es { $name }?
+appimage-upgrade-file-other-body = El archivo dice ser «{ $found }», pero estás actualizando «{ $name }». ¿Reemplazarla de todos modos?
+appimage-upgrade-file-same = { $file } ya es el archivo instalado
+appimage-updated-from-to = { $name } actualizada: { $from } → { $to }

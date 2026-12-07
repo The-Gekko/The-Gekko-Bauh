@@ -209,7 +209,7 @@ value-yes = yes
 
 ## CLI
 
-cli-usage = usage: gekko-bauh-cli [--mock] <search TEXT | installed | updates | install [ORIGIN/]NAME | remove NAME | upgrade [NAME...] | history NAME | downgrade NAME VERSION | install-file appimage FILE>
+cli-usage = usage: gekko-bauh-cli [--mock] <search TEXT | installed | updates | install [ORIGIN/]NAME | remove NAME | upgrade [NAME...] | history NAME | downgrade NAME VERSION | install-file appimage FILE | upgrade-file NAME FILE>
 cli-nothing-to-apply = there are no updates to apply
 cli-package-not-found = package not found: { $name }
 cli-continue = Continue? [y/N]
@@ -269,3 +269,13 @@ github-rebuild-body =
 appimage-catalog-failed = could not read the AppImageHub catalog: { $error }
 appimage-not-in-catalog = { $name } is not in the AppImageHub catalog
 appimage-no-asset = the latest release of { $repo } has no AppImage for { $arch }
+
+# Actualizar una instalada desde un archivo
+error-no-upgrade-from-file = { $gem } cannot update from a file
+task-upgrade-from-file = Updating { $name } from { $file }
+appimage-upgrade-file-title = Update { $name } from a file
+appimage-upgrade-file-body = { $file } ({ $size }) will replace the installed version ({ $version }). The launcher and command are kept; the icon is taken from the new file. The original file stays where it is.
+appimage-upgrade-file-other-title = Is this { $name }?
+appimage-upgrade-file-other-body = The file says it is “{ $found }”, but you are updating “{ $name }”. Replace it anyway?
+appimage-upgrade-file-same = { $file } is already the installed file
+appimage-updated-from-to = { $name } updated: { $from } → { $to }
