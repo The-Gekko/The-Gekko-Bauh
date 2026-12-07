@@ -124,7 +124,7 @@ appimage-downloading = Baixando { $file }
 appimage-downloading-url = baixando { $url }
 appimage-verifying = Verificando { $file }
 appimage-sha1-mismatch = { $file }: o SHA-1 do download não confere com o publicado; não foi instalado
-appimage-no-sha1 = { $file }: a versão não publica um .zsync com o SHA-1; confia-se no download por HTTPS
+appimage-no-sha1 = { $file }: não é publicado um SHA-1 para verificá-lo; confia-se no download por HTTPS
 appimage-updated = { $name } atualizada
 appimage-unsupported-arch = AppImage só funciona em x86_64 e aarch64
 appimage-source-github-url = GitHub { $repo } (pela URL de download)
@@ -202,7 +202,7 @@ arch-aur-no-pkgbuild = { $name }: o repositório do AUR não tem PKGBUILD
 
 ## CLI
 
-cli-usage = uso: gekko-bauh-cli [--mock] <search TEXTO | installed | updates | install [ORIGEM/]NOME | remove NOME | upgrade [NOME...] | history NOME | downgrade NOME VERSÃO | install-file appimage FILE | upgrade-file NOME FILE>
+cli-usage = uso: gekko-bauh-cli [--mock] <search TEXTO | installed | updates | install [ORIGEM/]NOME | remove NOME | upgrade [NOME...] | history NOME | downgrade NOME VERSÃO | install-file appimage FILE | upgrade-file NOME FILE | set-update-url NOME [URL]>
 cli-nothing-to-apply = não há atualizações para aplicar
 cli-package-not-found = pacote não encontrado: { $name }
 cli-continue = Continuar? [s/N]
@@ -281,3 +281,11 @@ appimage-upgrade-file-other-title = É { $name }?
 appimage-upgrade-file-other-body = O arquivo diz ser “{ $found }”, mas você está atualizando “{ $name }”. Substituir mesmo assim?
 appimage-upgrade-file-same = { $file } já é o arquivo instalado
 appimage-updated-from-to = { $name } atualizada: { $from } → { $to }
+
+# URL fija de actualización
+error-no-update-url = { $gem } não aceita uma URL de atualização
+appimage-invalid-update-url = { $url } não é uma URL válida: tem de ser https:// e sem usuário nem senha
+appimage-update-url-not-appimage = { $url } não leva a um arquivo .AppImage
+appimage-size-mismatch = { $file }: o download não tem o tamanho anunciado
+cli-update-url-set = { $name } será atualizada a partir de { $url }
+cli-update-url-cleared = { $name } não tem mais URL de atualização

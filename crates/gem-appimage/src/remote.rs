@@ -28,14 +28,16 @@ pub struct Published {
     pub sha1: Option<String>,
     pub download_url: String,
     pub filename: Option<String>,
+    /// Solo con URL fija: a dónde lleva ahora (ver `update::fingerprint`).
+    #[serde(default)]
+    pub fingerprint: Option<String>,
+    /// Tamaño anunciado por el servidor, si lo dijo.
+    #[serde(default)]
+    pub size: Option<u64>,
 }
 
 pub fn cache_dir() -> PathBuf {
-    std::env::var_os("XDG_CACHE_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
-        .unwrap_or_else(|| PathBuf::from("/tmp"))
+    gekko_core::dirs::cache_home()
         .join("gekko-bauh")
         .join("appimage")
 }
@@ -76,6 +78,7 @@ pub fn fetch(info: &UpdateInfo) -> Result<Published, String> {
             pattern,
         } => fetch_asset(owner, repo, pattern),
         UpdateInfo::Zsync { url } => fetch_zsync(url, None),
+        UpdateInfo::FixedUrl { url } => fetch_fixed(url),
         UpdateInfo::GithubReleases {
             owner,
             repo,
@@ -134,6 +137,8 @@ fn fetch_asset(owner: &str, repo: &str, pattern: &str) -> Result<Published, Stri
         sha1,
         download_url: asset.browser_download_url.clone(),
         filename: Some(asset.name.clone()),
+        fingerprint: None,
+        size: None,
     })
 }
 
@@ -163,6 +168,21 @@ pub fn latest_appimage(owner: &str, repo: &str, arch: &str) -> Result<Published,
         sha1,
         download_url: asset.browser_download_url.clone(),
         filename: Some(asset.name.clone()),
+        fingerprint: None,
+        size: None,
+    })
+}
+
+/// A dónde lleva ahora una URL fija, sin descargar nada.
+fn fetch_fixed(url: &str) -> Result<Published, String> {
+    let resolved = gekko_core::net::resolve(url)?;
+    Ok(Published {
+        version: update::version_from_url(&resolved.url).unwrap_or_else(|| "-".into()),
+        sha1: None,
+        download_url: resolved.url.clone(),
+        filename: update::file_name_from_url(&resolved.url),
+        fingerprint: Some(update::fingerprint(&resolved)),
+        size: resolved.size,
     })
 }
 
@@ -178,6 +198,8 @@ fn fetch_zsync(zsync_url: &str, version: Option<String>) -> Result<Published, St
         sha1: Some(header.sha1),
         download_url,
         filename: header.filename,
+        fingerprint: None,
+        size: None,
     })
 }
 

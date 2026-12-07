@@ -127,7 +127,7 @@ appimage-downloading = Descargando { $file }
 appimage-downloading-url = descargando { $url }
 appimage-verifying = Comprobando { $file }
 appimage-sha1-mismatch = { $file }: el SHA-1 de la descarga no coincide con el publicado; no se instaló
-appimage-no-sha1 = { $file }: el release no publica un .zsync con su SHA-1; se confía en la descarga por HTTPS
+appimage-no-sha1 = { $file }: no se publica un SHA-1 para comprobarlo; se confía en la descarga por HTTPS
 appimage-updated = { $name } actualizada
 appimage-unsupported-arch = AppImage solo funciona en x86_64 y aarch64
 appimage-source-github-url = GitHub { $repo } (por la URL de descarga)
@@ -209,7 +209,7 @@ value-yes = sí
 
 ## CLI
 
-cli-usage = uso: gekko-bauh-cli [--mock] <search TEXTO | installed | updates | install [ORIGEN/]NOMBRE | remove NOMBRE | upgrade [NOMBRE...] | history NOMBRE | downgrade NOMBRE VERSION | install-file appimage FILE | upgrade-file NOMBRE FILE>
+cli-usage = uso: gekko-bauh-cli [--mock] <search TEXTO | installed | updates | install [ORIGEN/]NOMBRE | remove NOMBRE | upgrade [NOMBRE...] | history NOMBRE | downgrade NOMBRE VERSION | install-file appimage FILE | upgrade-file NOMBRE FILE | set-update-url NOMBRE [URL]>
 cli-nothing-to-apply = no hay actualizaciones que aplicar
 cli-package-not-found = no se encontró el paquete { $name }
 cli-continue = ¿Continuar? [s/N]
@@ -279,3 +279,11 @@ appimage-upgrade-file-other-title = ¿Es { $name }?
 appimage-upgrade-file-other-body = El archivo dice ser «{ $found }», pero estás actualizando «{ $name }». ¿Reemplazarla de todos modos?
 appimage-upgrade-file-same = { $file } ya es el archivo instalado
 appimage-updated-from-to = { $name } actualizada: { $from } → { $to }
+
+# URL fija de actualización
+error-no-update-url = { $gem } no admite una URL de actualización
+appimage-invalid-update-url = { $url } no es una URL válida: tiene que ser https:// y sin usuario ni contraseña
+appimage-update-url-not-appimage = { $url } no lleva a un archivo .AppImage
+appimage-size-mismatch = { $file }: la descarga no tiene el tamaño anunciado
+cli-update-url-set = { $name } se actualizará desde { $url }
+cli-update-url-cleared = { $name } ya no tiene URL de actualización

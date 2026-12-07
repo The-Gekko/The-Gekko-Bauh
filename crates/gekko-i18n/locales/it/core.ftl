@@ -124,7 +124,7 @@ appimage-downloading = Download di { $file }
 appimage-downloading-url = download di { $url }
 appimage-verifying = Verifica di { $file }
 appimage-sha1-mismatch = { $file }: lo SHA-1 del download non corrisponde a quello pubblicato; non è stato installato
-appimage-no-sha1 = { $file }: la release non pubblica un .zsync con il suo SHA-1; ci si fida del download HTTPS
+appimage-no-sha1 = { $file }: non viene pubblicato uno SHA-1 per verificarlo; ci si fida del download HTTPS
 appimage-updated = { $name } aggiornata
 appimage-unsupported-arch = AppImage funziona solo su x86_64 e aarch64
 appimage-source-github-url = GitHub { $repo } (dall'URL di download)
@@ -202,7 +202,7 @@ arch-aur-no-pkgbuild = { $name }: il repository dell'AUR non ha un PKGBUILD
 
 ## CLI
 
-cli-usage = uso: gekko-bauh-cli [--mock] <search TESTO | installed | updates | install [ORIGINE/]NOME | remove NOME | upgrade [NOME...] | history NOME | downgrade NOME VERSIONE | install-file appimage FILE | upgrade-file NOME FILE>
+cli-usage = uso: gekko-bauh-cli [--mock] <search TESTO | installed | updates | install [ORIGINE/]NOME | remove NOME | upgrade [NOME...] | history NOME | downgrade NOME VERSIONE | install-file appimage FILE | upgrade-file NOME FILE | set-update-url NOME [URL]>
 cli-nothing-to-apply = non ci sono aggiornamenti da applicare
 cli-package-not-found = pacchetto non trovato: { $name }
 cli-continue = Continuare? [s/N]
@@ -281,3 +281,11 @@ appimage-upgrade-file-other-title = È { $name }?
 appimage-upgrade-file-other-body = Il file dice di essere «{ $found }», ma stai aggiornando «{ $name }». Sostituirla comunque?
 appimage-upgrade-file-same = { $file } è già il file installato
 appimage-updated-from-to = { $name } aggiornata: { $from } → { $to }
+
+# URL fija de actualización
+error-no-update-url = { $gem } non supporta un URL di aggiornamento
+appimage-invalid-update-url = { $url } non è un URL valido: deve essere https:// e senza utente né password
+appimage-update-url-not-appimage = { $url } non porta a un file .AppImage
+appimage-size-mismatch = { $file }: il download non ha la dimensione annunciata
+cli-update-url-set = { $name } verrà aggiornata da { $url }
+cli-update-url-cleared = { $name } non ha più un URL di aggiornamento

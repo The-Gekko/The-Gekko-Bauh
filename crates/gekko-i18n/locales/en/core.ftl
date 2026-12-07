@@ -127,7 +127,7 @@ appimage-downloading = Downloading { $file }
 appimage-downloading-url = downloading { $url }
 appimage-verifying = Verifying { $file }
 appimage-sha1-mismatch = { $file }: the download's SHA-1 does not match the published one; it was not installed
-appimage-no-sha1 = { $file }: the release does not publish a .zsync with its SHA-1; trusting the HTTPS download
+appimage-no-sha1 = { $file }: no SHA-1 is published to check it; trusting the HTTPS download
 appimage-updated = { $name } updated
 appimage-unsupported-arch = AppImage only works on x86_64 and aarch64
 appimage-source-github-url = GitHub { $repo } (from the download URL)
@@ -209,7 +209,7 @@ value-yes = yes
 
 ## CLI
 
-cli-usage = usage: gekko-bauh-cli [--mock] <search TEXT | installed | updates | install [ORIGIN/]NAME | remove NAME | upgrade [NAME...] | history NAME | downgrade NAME VERSION | install-file appimage FILE | upgrade-file NAME FILE>
+cli-usage = usage: gekko-bauh-cli [--mock] <search TEXT | installed | updates | install [ORIGIN/]NAME | remove NAME | upgrade [NAME...] | history NAME | downgrade NAME VERSION | install-file appimage FILE | upgrade-file NAME FILE | set-update-url NAME [URL]>
 cli-nothing-to-apply = there are no updates to apply
 cli-package-not-found = package not found: { $name }
 cli-continue = Continue? [y/N]
@@ -279,3 +279,11 @@ appimage-upgrade-file-other-title = Is this { $name }?
 appimage-upgrade-file-other-body = The file says it is “{ $found }”, but you are updating “{ $name }”. Replace it anyway?
 appimage-upgrade-file-same = { $file } is already the installed file
 appimage-updated-from-to = { $name } updated: { $from } → { $to }
+
+# URL fija de actualización
+error-no-update-url = { $gem } does not support an update URL
+appimage-invalid-update-url = { $url } is not a valid URL: it must be https:// and have no user or password
+appimage-update-url-not-appimage = { $url } does not lead to an .AppImage file
+appimage-size-mismatch = { $file }: the download does not have the announced size
+cli-update-url-set = { $name } will be updated from { $url }
+cli-update-url-cleared = { $name } no longer has an update URL

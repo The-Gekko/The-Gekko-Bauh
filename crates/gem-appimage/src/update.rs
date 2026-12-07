@@ -28,6 +28,100 @@ pub enum UpdateInfo {
         repo: String,
         pattern: String,
     },
+    /// La puso el usuario: una URL que siempre lleva a la última versión (p. ej.
+    /// `…/installer/download/EpicGamesLauncher-x86_64.AppImage`). Se sabe que cambió porque cambia a
+    /// dónde redirige (o su ETag o su tamaño).
+    FixedUrl {
+        url: String,
+    },
+}
+
+/// Máximo de una URL fija: las de verdad caben de sobra.
+const MAX_URL_LEN: usize = 2048;
+
+/// Una URL fija aceptable: HTTPS, sin espacios ni controles, sin usuario ni contraseña.
+pub fn valid_fixed_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    url.len() <= MAX_URL_LEN
+        && !host.is_empty()
+        && !host.contains('@')
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// Deshace los `%XX` de una ruta (lo que no es UTF-8 válido se queda como estaba).
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = bytes
+            .get(i + 1..i + 3)
+            .and_then(|h| std::str::from_utf8(h).ok())
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        match (bytes[i], hex) {
+            (b'%', Some(byte)) => {
+                out.push(byte);
+                i += 3;
+            }
+            (byte, _) => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| text.to_owned())
+}
+
+/// Lo que identifica lo publicado en una URL fija: la URL final sin query (las firmadas cambian en
+/// cada consulta), el ETag y el tamaño.
+pub fn fingerprint(resolved: &gekko_core::net::Resolved) -> String {
+    format!(
+        "{}|{}|{}",
+        resolved.url.split(['?', '#']).next().unwrap_or_default(),
+        resolved.etag.as_deref().unwrap_or_default(),
+        resolved.size.map(|s| s.to_string()).unwrap_or_default()
+    )
+}
+
+/// El último trozo de la ruta, decodificado.
+pub fn file_name_from_url(url: &str) -> Option<String> {
+    let path = url.split(['?', '#']).next()?;
+    let name = percent_decode(path.rsplit('/').next()?);
+    (!name.is_empty()).then_some(name)
+}
+
+/// La versión que lleva la ruta de una descarga: el primer trozo (de la ruta, o del nombre del
+/// archivo partido por `-` y `_`) que empieza por dígito (o `v` + dígito) y lleva punto.
+/// `…/Builds/EGLv2/0.130.0%2Bge0f031e/Linux/App.AppImage` → `0.130.0+ge0f031e`.
+pub fn version_from_url(url: &str) -> Option<String> {
+    let path = url.split(['?', '#']).next()?.strip_prefix("https://")?;
+    let path = percent_decode(path.split_once('/')?.1);
+    let segments: Vec<&str> = path.split('/').collect();
+    let (file, dirs) = segments.split_last()?;
+    let file_tokens = file
+        .strip_suffix(".AppImage")
+        .or_else(|| file.strip_suffix(".appimage"))
+        .unwrap_or(file)
+        .split(['-', '_']);
+    dirs.iter()
+        .copied()
+        .chain(file_tokens)
+        .map(|t| {
+            t.strip_prefix(['v', 'V'])
+                .filter(|r| r.starts_with(|c: char| c.is_ascii_digit()))
+                .unwrap_or(t)
+        })
+        .find(|t| {
+            t.starts_with(|c: char| c.is_ascii_digit())
+                && t.contains('.')
+                && t.len() <= 40
+                && t.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '+' | '~'))
+        })
+        .map(str::to_owned)
 }
 
 pub fn valid_github_token(s: &str) -> bool {
@@ -222,6 +316,69 @@ pub fn version_from_tag(tag: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn versions_from_download_urls() {
+        let v = |u: &str| version_from_url(u);
+        assert_eq!(
+            v(
+                "https://content-download-egs.distro.on.epicgames.com/Builds/EGLv2/0.130.0%2Bge0f031e/Linux/EpicGamesLauncher-x86_64.AppImage?launcherfilename=EpicGamesLauncher-x86_64.AppImage"
+            ),
+            Some("0.130.0+ge0f031e".into())
+        );
+        assert_eq!(
+            v(
+                "https://github.com/o/r/releases/download/v1.18.0/LocalSend-1.18.0-linux-x86-64.AppImage"
+            ),
+            Some("1.18.0".into())
+        );
+        assert_eq!(v("https://example.org/dl/App-x86_64.AppImage"), None);
+        assert_eq!(
+            v("https://example.org/2024/App.AppImage"),
+            None,
+            "sin punto no es versión"
+        );
+    }
+
+    #[test]
+    fn fingerprints_ignore_the_query() {
+        let resolved = |url: &str| gekko_core::net::Resolved {
+            url: url.into(),
+            size: Some(10),
+            etag: Some("e".into()),
+        };
+        assert_eq!(
+            fingerprint(&resolved("https://cdn.example/1.2/App.AppImage?sig=abc")),
+            fingerprint(&resolved("https://cdn.example/1.2/App.AppImage?sig=xyz"))
+        );
+        assert_ne!(
+            fingerprint(&resolved("https://cdn.example/1.2/App.AppImage")),
+            fingerprint(&resolved("https://cdn.example/1.3/App.AppImage"))
+        );
+        assert_eq!(
+            file_name_from_url("https://cdn.example/a/My%20App.AppImage?x=1").as_deref(),
+            Some("My App.AppImage")
+        );
+    }
+
+    #[test]
+    fn fixed_urls_are_plain_https() {
+        assert!(valid_fixed_url(
+            "https://launcher-public-service-prod06.ol.epicgames.com/launcher/api/installer/download/EpicGamesLauncher-x86_64.AppImage"
+        ));
+        assert!(
+            valid_fixed_url("https://example.org/a?b=c@d"),
+            "una @ en la query no es usuario"
+        );
+        assert!(!valid_fixed_url("http://example.org/a"));
+        assert!(!valid_fixed_url("https://user:pw@example.org/a"));
+        assert!(!valid_fixed_url("https://example.org/a b"));
+        assert!(!valid_fixed_url("https:///a"));
+        assert!(!valid_fixed_url(&format!(
+            "https://example.org/{}",
+            "a".repeat(2100)
+        )));
+    }
 
     #[test]
     fn parses_update_information() {

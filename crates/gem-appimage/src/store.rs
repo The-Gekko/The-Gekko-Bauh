@@ -50,6 +50,12 @@ pub struct Record {
     pub imported: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub symlink: Option<String>,
+    /// URL fija de la que se actualiza (la pone el usuario; ver `update::UpdateInfo::FixedUrl`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_url: Option<String>,
+    /// A dónde llevaba esa URL cuando se instaló lo que hay: URL final (sin query), ETag y tamaño.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_fingerprint: Option<String>,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
 }

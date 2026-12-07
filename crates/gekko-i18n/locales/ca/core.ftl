@@ -124,7 +124,7 @@ appimage-downloading = Baixant { $file }
 appimage-downloading-url = baixant { $url }
 appimage-verifying = Comprovant { $file }
 appimage-sha1-mismatch = { $file }: el SHA-1 de la baixada no coincideix amb el publicat; no s'ha instal·lat
-appimage-no-sha1 = { $file }: el llançament no publica cap .zsync amb el seu SHA-1; es confia en la baixada per HTTPS
+appimage-no-sha1 = { $file }: no es publica cap SHA-1 per comprovar-lo; es confia en la baixada per HTTPS
 appimage-updated = { $name } actualitzada
 appimage-unsupported-arch = AppImage només funciona en x86_64 i aarch64
 appimage-source-github-url = GitHub { $repo } (per l'URL de baixada)
@@ -202,7 +202,7 @@ arch-aur-no-pkgbuild = { $name }: el repositori de l'AUR no té PKGBUILD
 
 ## CLI
 
-cli-usage = ús: gekko-bauh-cli [--mock] <search TEXT | installed | updates | install [ORIGEN/]NOM | remove NOM | upgrade [NOM...] | history NOM | downgrade NOM VERSIÓ | install-file appimage FILE | upgrade-file NOM FILE>
+cli-usage = ús: gekko-bauh-cli [--mock] <search TEXT | installed | updates | install [ORIGEN/]NOM | remove NOM | upgrade [NOM...] | history NOM | downgrade NOM VERSIÓ | install-file appimage FILE | upgrade-file NOM FILE | set-update-url NOM [URL]>
 cli-nothing-to-apply = no hi ha actualitzacions per aplicar
 cli-package-not-found = no s'ha trobat el paquet { $name }
 cli-continue = Continuar? [s/N]
@@ -281,3 +281,11 @@ appimage-upgrade-file-other-title = És { $name }?
 appimage-upgrade-file-other-body = El fitxer diu que és «{ $found }», però estàs actualitzant «{ $name }». Vols substituir-la igualment?
 appimage-upgrade-file-same = { $file } ja és el fitxer instal·lat
 appimage-updated-from-to = { $name } actualitzada: { $from } → { $to }
+
+# URL fija de actualización
+error-no-update-url = { $gem } no admet una URL d'actualització
+appimage-invalid-update-url = { $url } no és una URL vàlida: ha de ser https:// i sense usuari ni contrasenya
+appimage-update-url-not-appimage = { $url } no porta a un fitxer .AppImage
+appimage-size-mismatch = { $file }: la baixada no té la mida anunciada
+cli-update-url-set = { $name } s'actualitzarà des de { $url }
+cli-update-url-cleared = { $name } ja no té URL d'actualització

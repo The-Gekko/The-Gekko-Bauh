@@ -84,15 +84,23 @@ gekko-bauh-cli history NOMBRE
 gekko-bauh-cli downgrade NOMBRE VERSIÓN
 gekko-bauh-cli install-file appimage ARCHIVO.AppImage
 gekko-bauh-cli upgrade-file NOMBRE ARCHIVO.AppImage   # actualizar una AppImage con una versión bajada a mano
+gekko-bauh-cli set-update-url NOMBRE [URL]            # URL fija de la que se actualiza (sin URL, se quita)
 ```
 
 `ORIGEN` desambigua cuando un nombre existe en varias fuentes: `aur/pfetch`, `appimagehub/Obsidian`,
-`dueño/repo` para GitHub.
-
-Las AppImage que no publican cómo actualizarse (sin `.upd_info` ni release de GitHub) se actualizan con
-`upgrade-file` o, en la aplicación, desde un archivo: la versión nueva reemplaza a la instalada, conserva su
-lanzador y su comando, y toma el icono del archivo nuevo. Si el archivo dice ser otra app, se pregunta antes. Para buscar texto libre en GitHub se usa el prefijo `gh:` (la API sin token admite
+`dueño/repo` para GitHub. Para buscar texto libre en GitHub se usa el prefijo `gh:` (la API sin token admite
 pocas consultas por hora).
+
+Las AppImage que no publican cómo actualizarse (sin `.upd_info` ni release de GitHub) tienen dos caminos:
+
+- **URL fija** (`set-update-url`): para las que siempre se descargan del mismo enlace, como
+  `https://launcher-public-service-prod06.ol.epicgames.com/launcher/api/installer/download/EpicGamesLauncher-x86_64.AppImage`.
+  La bandeja y «actualizaciones» consultan a dónde redirige (sin descargar) y lo comparan con lo instalado (URL
+  final, ETag y tamaño); la versión se lee de la ruta cuando la lleva. Al ponerla se comprueba que lleve a un
+  `.AppImage`, y si lo publicado mide lo mismo que lo instalado, se da por al día.
+- **Desde un archivo** (`upgrade-file` o, en la aplicación, «Actualizar desde archivo…»): para las que se bajan
+  a mano. La versión nueva reemplaza a la instalada, conserva su lanzador y su comando, y toma el icono del
+  archivo nuevo. Si el archivo dice ser otra app, se pregunta antes.
 
 ## Configuración
 
@@ -136,7 +144,9 @@ Dónde guarda cada cosa:
   ejecuta. En Arch solo se actualiza con `-Syu` (lo no elegido queda con `--ignore`).
 - **AUR:** se revisa cada PKGBUILD antes de compilar, y se compila como usuario.
 - **Volver a una versión anterior** usa la caché de pacman o el Arch Linux Archive, siempre con su firma.
-- **AppImage:** se verifica el SHA-1 publicado en el `.zsync` cuando el proyecto lo publica. Al importar, el
+- **AppImage:** se verifica el SHA-1 publicado en el `.zsync` cuando el proyecto lo publica; con URL fija (que
+  no publica SHA-1) se comprueba el tamaño anunciado, y toda descarga tiene que ser un ejecutable ELF antes de
+  reemplazar nada. Al importar, el
   archivo se copia (el original no se toca) y de su interior solo se extraen el `.desktop` y el icono; el nombre
   y la versión salen de ese `.desktop` (`Name=` y `X-AppImage-Version=`) y, si no los trae, del nombre del
   archivo.

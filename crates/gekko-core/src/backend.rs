@@ -252,6 +252,12 @@ impl Backend {
         self.gem(id.gem)?.set_ignore_updates(id, ignore).await
     }
 
+    /// Pone (`Some`) o quita (`None`) la URL fija de la que se actualiza `id` (hoy, AppImage). No es
+    /// una tarea: no emite `TaskStarted`. Consulta la URL, así que puede tardar unos segundos.
+    pub async fn set_update_url(&self, id: &PackageId, url: Option<String>) -> Result<()> {
+        self.gem(id.gem)?.set_update_url(id, url).await
+    }
+
     /// Instala desde un archivo local con la gem `gem` (hoy, `.AppImage` con `GemId::AppImage`).
     pub async fn install_file(&self, gem: GemId, path: std::path::PathBuf) -> Result<()> {
         let gem = self.gem(gem)?;

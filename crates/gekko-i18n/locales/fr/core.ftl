@@ -124,7 +124,7 @@ appimage-downloading = Téléchargement de { $file }
 appimage-downloading-url = téléchargement de { $url }
 appimage-verifying = Vérification de { $file }
 appimage-sha1-mismatch = { $file } : le SHA-1 du téléchargement ne correspond pas à celui publié ; non installé
-appimage-no-sha1 = { $file } : la version ne publie pas de .zsync avec son SHA-1 ; le téléchargement HTTPS est jugé fiable
+appimage-no-sha1 = { $file } : aucun SHA-1 n'est publié pour le vérifier ; le téléchargement HTTPS est jugé fiable
 appimage-updated = { $name } mise à jour
 appimage-unsupported-arch = AppImage ne fonctionne que sur x86_64 et aarch64
 appimage-source-github-url = GitHub { $repo } (d'après l'URL de téléchargement)
@@ -202,7 +202,7 @@ arch-aur-no-pkgbuild = { $name } : le dépôt de l'AUR n'a pas de PKGBUILD
 
 ## CLI
 
-cli-usage = usage : gekko-bauh-cli [--mock] <search TEXTE | installed | updates | install [ORIGINE/]NOM | remove NOM | upgrade [NOM...] | history NOM | downgrade NOM VERSION | install-file appimage FILE | upgrade-file NOM FILE>
+cli-usage = usage : gekko-bauh-cli [--mock] <search TEXTE | installed | updates | install [ORIGINE/]NOM | remove NOM | upgrade [NOM...] | history NOM | downgrade NOM VERSION | install-file appimage FILE | upgrade-file NOM FILE | set-update-url NOM [URL]>
 cli-nothing-to-apply = il n'y a aucune mise à jour à appliquer
 cli-package-not-found = paquet introuvable : { $name }
 cli-continue = Continuer ? [o/N]
@@ -281,3 +281,11 @@ appimage-upgrade-file-other-title = Est-ce { $name } ?
 appimage-upgrade-file-other-body = Le fichier indique être « { $found } », mais vous mettez à jour « { $name } ». La remplacer quand même ?
 appimage-upgrade-file-same = { $file } est déjà le fichier installé
 appimage-updated-from-to = { $name } mise à jour : { $from } → { $to }
+
+# URL fija de actualización
+error-no-update-url = { $gem } n'accepte pas d'URL de mise à jour
+appimage-invalid-update-url = { $url } n'est pas une URL valide : elle doit être en https:// et sans utilisateur ni mot de passe
+appimage-update-url-not-appimage = { $url } ne mène pas à un fichier .AppImage
+appimage-size-mismatch = { $file } : le téléchargement n'a pas la taille annoncée
+cli-update-url-set = { $name } sera mise à jour depuis { $url }
+cli-update-url-cleared = { $name } n'a plus d'URL de mise à jour

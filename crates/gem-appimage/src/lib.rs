@@ -15,12 +15,14 @@
 
 mod catalog;
 mod elf;
+mod fixed_url;
 mod ignored;
 mod import;
 mod local;
 mod remote;
 mod store;
 mod update;
+mod upgrading;
 
 use std::path::{Path, PathBuf};
 
@@ -31,6 +33,7 @@ use gekko_core::{
 };
 
 pub use store::clean_name;
+use upgrading::{download, is_outdated, new_file_name, update_info, upgrade_one, verify_download};
 
 /// Instalada por gekko-bauh (o por la versión Python) desde una fuente conocida.
 pub const ORIGIN: &str = "appimage";
@@ -232,31 +235,6 @@ fn find(id: &PackageId) -> Result<store::Installed> {
     store::find(&root()?, &id.name).ok_or_else(|| Error::PackageNotFound(id.clone()))
 }
 
-/// Cómo se actualiza esta instalada, con una clave para la caché de lo publicado:
-/// 1. lo que dice su archivo (`.upd_info`);
-/// 2. si no dice nada útil (vacío, `guess`…), lo que se deduce de la URL con que se descargó.
-fn update_info(installed: &store::Installed) -> Option<(String, update::UpdateInfo)> {
-    if let Some(text) = installed.file.as_deref().and_then(elf::update_information)
-        && let Some(info) = update::parse(&text)
-    {
-        return Some((text, info));
-    }
-    let url = installed.record.url_download.as_deref()?;
-    let info = update::from_download_url(url, installed.record.version.as_deref()?)?;
-    Some((format!("url|{url}"), info))
-}
-
-/// ¿Lo publicado es distinto de lo instalado? Con SHA-1, se compara el contenido; sin él, el nombre
-/// del archivo (que lleva la versión: así se dedujo el patrón).
-fn is_outdated(published: &remote::Published, file: &Path) -> std::io::Result<bool> {
-    match &published.sha1 {
-        Some(sha1) => Ok(remote::local_sha1(file)? != *sha1),
-        None => {
-            Ok(published.filename.as_deref() != file.file_name().and_then(|name| name.to_str()))
-        }
-    }
-}
-
 fn catalog_package(item: &catalog::Item) -> Package {
     Package {
         id: PackageId::new(GemId::AppImage, ORIGIN_CATALOG, item.name.clone()),
@@ -276,168 +254,6 @@ fn field(key: &str, value: impl Into<String>) -> InfoField {
         key: key.into(),
         value: value.into(),
     }
-}
-
-/// El nombre del archivo nuevo: del `.zsync` o de la URL. Un solo componente, terminado en
-/// `.AppImage`, que no empiece con punto.
-fn new_file_name(published: &remote::Published) -> Option<String> {
-    let name = published
-        .filename
-        .clone()
-        .or_else(|| published.download_url.rsplit('/').next().map(str::to_owned))?;
-    let ok = !name.starts_with('.')
-        && !name.contains('/')
-        && name.len() <= 255
-        && name.to_ascii_lowercase().ends_with(".appimage");
-    ok.then_some(name)
-}
-
-async fn download(url: &str, dest: &Path, ctx: &TaskContext) -> Result<()> {
-    let mut child = tokio::process::Command::new("curl")
-        .args([
-            "--fail",
-            "--location",
-            "--silent",
-            "--show-error",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "--user-agent",
-            "gekko-bauh",
-            "--output",
-        ])
-        .arg(dest)
-        .arg("--")
-        .arg(url)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|err| Error::Other(format!("curl: {err}")))?;
-    let mut stderr = child.stderr.take();
-    tokio::select! {
-        status = child.wait() => {
-            let status = status.map_err(|err| Error::Other(format!("curl: {err}")))?;
-            if status.success() {
-                return Ok(());
-            }
-            let mut message = String::new();
-            if let Some(stderr) = stderr.as_mut() {
-                use tokio::io::AsyncReadExt;
-                let _ = stderr.read_to_string(&mut message).await;
-            }
-            Err(Error::Command { command: "curl".into(), message: message.trim().to_owned() })
-        }
-        _ = ctx.cancelled() => Err(Error::Cancelled),
-    }
-}
-
-/// Comprueba la descarga contra el SHA-1 publicado (si lo hay); si no coincide, la borra.
-async fn verify_download(
-    part: &Path,
-    file_name: &str,
-    expected: Option<&str>,
-    ctx: &TaskContext,
-) -> Result<()> {
-    let Some(expected) = expected else {
-        ctx.log(gekko_i18n::t!("appimage-no-sha1", file = file_name));
-        return Ok(());
-    };
-    ctx.substatus(gekko_i18n::t!("appimage-verifying", file = file_name));
-    let downloaded = {
-        let part = part.to_path_buf();
-        blocking(move || remote::sha1_file(&part).map_err(|err| io_err(&part, err))).await?
-    };
-    if downloaded != expected {
-        let _ = std::fs::remove_file(part);
-        return Err(Error::Other(gekko_i18n::t!(
-            "appimage-sha1-mismatch",
-            file = file_name
-        )));
-    }
-    Ok(())
-}
-
-/// Descarga la versión publicada, la comprueba y reemplaza la instalada.
-async fn upgrade_one(installed: store::Installed, ctx: &TaskContext) -> Result<()> {
-    let name = installed.record.name.clone();
-    let Some(old_file) = installed.file.clone() else {
-        return Err(Error::Other(gekko_i18n::t!(
-            "appimage-file-missing",
-            name = name.as_str()
-        )));
-    };
-    let Some((_, info)) = update_info(&installed) else {
-        return Err(Error::Unsupported(gekko_i18n::t!(
-            "appimage-no-update-info",
-            name = name.as_str()
-        )));
-    };
-
-    ctx.substatus(gekko_i18n::t!(
-        "appimage-checking-published",
-        name = name.as_str()
-    ));
-    let published = blocking(move || remote::fetch(&info).map_err(Error::Other)).await?;
-    let outdated = {
-        let (file, published) = (old_file.clone(), published.clone());
-        blocking(move || is_outdated(&published, &file).map_err(|err| io_err(&file, err))).await?
-    };
-    if !outdated {
-        ctx.log(gekko_i18n::t!(
-            "appimage-already-latest",
-            name = name.as_str()
-        ));
-        return Ok(());
-    }
-    let file_name = new_file_name(&published).ok_or_else(|| {
-        Error::Other(gekko_i18n::t!(
-            "appimage-invalid-file-name",
-            name = name.as_str()
-        ))
-    })?;
-
-    ctx.check_cancelled()?;
-    let part = installed.dir.join(format!(".{file_name}.part"));
-    ctx.substatus(gekko_i18n::t!(
-        "appimage-downloading",
-        file = file_name.as_str()
-    ));
-    ctx.log(gekko_i18n::t!(
-        "appimage-downloading-url",
-        url = published.download_url.as_str()
-    ));
-    if let Err(err) = download(&published.download_url, &part, ctx).await {
-        let _ = std::fs::remove_file(&part);
-        return Err(err);
-    }
-
-    verify_download(&part, &file_name, published.sha1.as_deref(), ctx).await?;
-
-    let new_file = installed.dir.join(&file_name);
-    let apps = apps_dir()?;
-    blocking(move || {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o755))
-            .map_err(|err| io_err(&part, err))?;
-        std::fs::rename(&part, &new_file).map_err(|err| io_err(&new_file, err))?;
-        if old_file != new_file {
-            std::fs::remove_file(&old_file).map_err(|err| io_err(&old_file, err))?;
-            let entry = store::desktop_entry_path(&apps, &installed.record);
-            store::retarget_desktop_entry(&entry, &old_file, &new_file)
-                .map_err(|err| io_err(&entry, err))?;
-            store::retarget_symlink(&installed, &new_file).map_err(|err| io_err(&new_file, err))?;
-        }
-        let mut record = installed.record.clone();
-        record.version = Some(published.version);
-        record.url_download = Some(published.download_url);
-        store::write_record(&installed.dir, &record).map_err(|err| io_err(&installed.dir, err))
-    })
-    .await?;
-    ctx.log(gekko_i18n::t!("appimage-updated", name = name.as_str()));
-    Ok(())
 }
 
 /// Sin límite razonable, un «icono» podría ser cualquier cosa: los de verdad pesan unos KB.
@@ -679,7 +495,7 @@ impl Gem for AppImageGem {
                         continue;
                     }
                 };
-                match is_outdated(&published, &file) {
+                match is_outdated(&published, &installed.record, &file) {
                     Ok(false) => {}
                     Ok(true) => out.push(PackageUpdate {
                         id: package_id(&installed),
@@ -767,10 +583,15 @@ impl Gem for AppImageGem {
                         repo = format!("{owner}/{repo}")
                     )
                 }
+                Some((_, update::UpdateInfo::FixedUrl { url })) => url,
                 Some((text, _)) => text,
                 None => "—".into(),
             };
             fields.push(field("info.update_source", source));
+            // La URL fija tal cual, para que la interfaz la muestre en su campo editable.
+            if let Some(url) = &installed.record.update_url {
+                fields.push(field("info.update_url", url));
+            }
             Ok(PackageInfo {
                 description: installed.record.description.clone(),
                 homepage: installed.record.repository.clone(),
@@ -804,6 +625,10 @@ impl Gem for AppImageGem {
         local::replace_with_file(installed, path, ctx).await
     }
 
+    async fn set_update_url(&self, id: &PackageId, url: Option<String>) -> Result<()> {
+        fixed_url::set(find(id)?, url).await
+    }
+
     async fn set_ignore_updates(&self, id: &PackageId, ignore: bool) -> Result<()> {
         let installed = find(id)?;
         let path = ignored::default_path();
@@ -817,31 +642,6 @@ impl Gem for AppImageGem {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn new_file_names_are_single_components() {
-        let published = |filename: Option<&str>, url: &str| remote::Published {
-            version: "1".into(),
-            sha1: None,
-            download_url: url.into(),
-            filename: filename.map(str::to_owned),
-        };
-        assert_eq!(
-            new_file_name(&published(Some("App-2.AppImage"), "https://x/y")).as_deref(),
-            Some("App-2.AppImage")
-        );
-        assert_eq!(
-            new_file_name(&published(None, "https://x/App-3-x86_64.AppImage")).as_deref(),
-            Some("App-3-x86_64.AppImage")
-        );
-        for bad in ["../evil.AppImage", ".hidden.AppImage", "app.sh"] {
-            assert_eq!(
-                new_file_name(&published(Some(bad), "https://x/y")),
-                None,
-                "{bad}"
-            );
-        }
-    }
 
     /// Contra lo instalado en este equipo: `cargo test -p gem-appimage -- --ignored --nocapture`.
     #[tokio::test]

@@ -94,6 +94,27 @@ async fn main() -> ExitCode {
                 None => not_found(gem),
             }
         }
+        [cmd, name, rest @ ..] if cmd == "set-update-url" && rest.len() <= 1 => {
+            match find(&backend, name).await {
+                Some(id) => {
+                    let url = rest.first().cloned();
+                    let result = backend.set_update_url(&id, url.clone()).await;
+                    if result.is_ok() {
+                        let line = match &url {
+                            Some(url) => gekko_i18n::t!(
+                                "cli-update-url-set",
+                                name = name.as_str(),
+                                url = url.as_str()
+                            ),
+                            None => gekko_i18n::t!("cli-update-url-cleared", name = name.as_str()),
+                        };
+                        out(format_args!("{line}"));
+                    }
+                    result
+                }
+                None => not_found(name),
+            }
+        }
         [cmd, name, file] if cmd == "upgrade-file" => match find(&backend, name).await {
             Some(id) => backend.upgrade_from_file(id, file.into()).await,
             None => not_found(name),

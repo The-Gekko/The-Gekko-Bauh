@@ -237,6 +237,16 @@ pub trait Gem: Send + Sync {
         )))
     }
 
+    /// Pone (`Some`) o quita (`None`) una URL fija de la que se actualiza `id`: una que siempre lleva a
+    /// la última versión. No es una tarea; la gem la valida y la consulta.
+    async fn set_update_url(&self, id: &PackageId, url: Option<String>) -> Result<()> {
+        let _ = (id, url);
+        Err(Error::Unsupported(t!(
+            "error-no-update-url",
+            gem = self.id().to_string()
+        )))
+    }
+
     /// Instala desde un archivo que eligió el usuario (una `.AppImage`). La ruta viene de la UI: la
     /// gem la valida.
     async fn install_file(&self, path: &std::path::Path, ctx: &TaskContext) -> Result<()> {
