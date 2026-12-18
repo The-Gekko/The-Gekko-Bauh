@@ -1,5 +1,5 @@
 <p align="center">
-  <img src=".github/assets/banner.jpg" width="100%" alt="gekko-bauh · Gestor de paquetes: todo en una ventana (AUR, Flatpak, eopkg, AppImage · Rust), con Samilly y Gekko"/>
+  <img src=".github/assets/icon.png" width="220" alt="gekko-bauh · Gestor de paquetes, con Samilly y Gekko"/>
 </p>
 
 # gekko-bauh (bauh Gekko Edition)
