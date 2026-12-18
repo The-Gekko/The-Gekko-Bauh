@@ -1,3 +1,7 @@
+<p align="center">
+  <img src=".github/assets/banner.jpg" width="100%" alt="gekko-bauh · Gestor de paquetes: todo en una ventana (AUR, Flatpak, eopkg, AppImage · Rust), con Samilly y Gekko"/>
+</p>
+
 # gekko-bauh (bauh Gekko Edition)
 
 Gestor gráfico de paquetes para Linux, escrito en Rust con GTK4. Junta en una sola ventana:
